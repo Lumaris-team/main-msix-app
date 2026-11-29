@@ -1,0 +1,19 @@
+<Application
+    x:Class="Lumaris.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+            </ResourceDictionary.MergedDictionaries>
+            <!-- Accent appliqué depuis la personnalisation du compte -->
+            <SolidColorBrush x:Key="AccentBrush" Color="#00D4FF" />
+            <SolidColorBrush x:Key="AccentStrongBrush" Color="#2B7FFF" />
+            <SolidColorBrush x:Key="CardBrush" Color="#1AFFFFFF" />
+            <SolidColorBrush x:Key="CardBorderBrush" Color="#29FFFFFF" />
+            <SolidColorBrush x:Key="PrimaryTextBrush" Color="White" />
+            <SolidColorBrush x:Key="SecondaryTextBrush" Color="#B3FFFFFF" />
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>
