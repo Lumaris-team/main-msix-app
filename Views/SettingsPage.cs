@@ -126,7 +126,7 @@ public sealed class SettingsPage : LumarisPage
         var typo = new StackPanel { Spacing = 12 };
         typo.Children.Add(SectionTitle("Typographie"));
 
-        var weightCombo = new ComboBox { Header = "Graisse", Width = 220 };
+        var weightCombo = new ComboBox { Header = "Gras", Width = 220 };
         foreach (var (key, label) in Weights)
             weightCombo.Items.Add(new ComboBoxItem { Content = label, Tag = key });
         for (var i = 0; i < weightCombo.Items.Count; i++)
