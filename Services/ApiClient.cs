@@ -32,7 +32,8 @@ public sealed class ApiClient
         string path,
         string method = "POST",
         JsonObject? body = null,
-        Dictionary<string, string>? extraHeaders = null)
+        Dictionary<string, string>? extraHeaders = null,
+        CancellationToken cancellationToken = default)
     {
         var session = _auth.Session ?? throw APIError.NotAuthenticated;
         var baseUrl = Config.MainWorkerBase(session.Username).TrimEnd('/') + "/";
@@ -49,8 +50,8 @@ public sealed class ApiClient
             {
                 req.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
             }
-            using var resp = await Http.SendAsync(req);
-            return ((int)resp.StatusCode, await resp.Content.ReadAsStringAsync());
+            using var resp = await Http.SendAsync(req, cancellationToken);
+            return ((int)resp.StatusCode, await resp.Content.ReadAsStringAsync(cancellationToken));
         }
 
         var (code, text) = await SendAsync(token);
@@ -182,26 +183,29 @@ public sealed class ApiClient
     public sealed record AiReply(string Text, string? ConversationId);
 
     /// POST /api/ai/chat — {prompt, model, category, conversationId, ...}
-    public async Task<AiReply> AiChatAsync(string prompt, string? model, string category, string? conversationId)
+    public async Task<AiReply> AiChatAsync(string prompt, string? model, string category, string? conversationId,
+        CancellationToken cancellationToken = default)
     {
         var body = new JsonObject { ["prompt"] = prompt, ["category"] = category };
         if (!string.IsNullOrEmpty(model)) body["model"] = model;
         if (conversationId != null) body["conversationId"] = conversationId;
-        var resp = J.Dict(await CallAsync("api/ai/chat", body: body));
+        var resp = J.Dict(await CallAsync("api/ai/chat", body: body, cancellationToken: cancellationToken));
         var result = J.Dict(resp["result"]);
         var text = J.Str(result, "response");
         var convId = J.OptStr(resp, "conversationId") ?? J.OptStr(result, "conversationId");
         return new AiReply(text, convId);
     }
 
-    /// GET /api/ai/conversations — historique des chats.
-    public async Task<List<JsonObject>> AiConversationsAsync()
+    /// GET /api/ai/conversations — historique des chats (paginé).
+    /// offset compte les pages depuis les plus récentes, comme sur le site.
+    public async Task<(List<JsonObject> Items, bool HasMore)> AiConversationsAsync(int offset = 0, int limit = 100)
     {
-        var resp = J.Dict(await CallAsync("api/ai/conversations", method: "GET"));
+        var resp = J.Dict(await CallAsync($"api/ai/conversations?offset={offset}&limit={limit}", method: "GET"));
         var list = J.Objects(resp["conversations"]);
         if (list.Count == 0) list = J.Objects(resp["items"]);
         if (list.Count == 0) list = J.Objects(resp["history"]);
-        return list;
+        var hasMore = resp["hasMore"] is JsonValue v && v.TryGetValue<bool>(out var b) && b;
+        return (list, hasMore);
     }
 
     /// GET /api/ai/conversations/<id> — transcript complet.
@@ -216,6 +220,14 @@ public sealed class ApiClient
     /// DELETE /api/ai/conversations/<id> — supprime les logs gateway.
     public async Task AiConversationDeleteAsync(string id) =>
         _ = await CallAsync($"api/ai/conversations/{id}", method: "DELETE");
+
+    /// POST /api/ai/conversations/<id>/truncate — supprime le message ciblé
+    /// (role+content) et tout ce qui suit (édition de prompt / arrêt).
+    public async Task AiTruncateConversationAsync(string id, string role, string content)
+    {
+        var body = new JsonObject { ["role"] = role, ["content"] = content };
+        _ = await CallAsync($"api/ai/conversations/{id}/truncate", body: body);
+    }
 
     // MARK: - Outils
 

@@ -28,6 +28,7 @@ public sealed class AiPage : LumarisPage
     private string _model = "";
     private string? _conversationId;
     private bool _sending;
+    private CancellationTokenSource? _cts;
 
     private readonly StackPanel _messages;
     private readonly StackPanel _modelBar;
@@ -85,7 +86,11 @@ public sealed class AiPage : LumarisPage
         };
         Grid.SetColumn(_input, 0); inputRow.Children.Add(_input);
         _sendBtn = new Button { Content = "➤", FontSize = 16, Width = 44, Height = 44, Padding = new Thickness(0), CornerRadius = new CornerRadius(22) };
-        _sendBtn.Click += async (_, _) => await SendAsync();
+        _sendBtn.Click += async (_, _) =>
+        {
+            if (_sending) _cts?.Cancel();
+            else await SendAsync();
+        };
         Grid.SetColumn(_sendBtn, 1); inputRow.Children.Add(_sendBtn);
         root.Children.Add(inputRow);
 
@@ -180,7 +185,7 @@ public sealed class AiPage : LumarisPage
 
     // MARK: - Bulles
 
-    private sealed record Msg(string Role, string Text);
+    private sealed record Msg(string Role, string Text, DateTimeOffset At);
     private readonly List<Msg> _msgs = new();
 
     private void RebuildMessages()
@@ -191,15 +196,15 @@ public sealed class AiPage : LumarisPage
             _messages.Children.Add(UiKit.EmptyState("Intelligence IA", "Pose une question — le modèle choisi te répond."));
             return;
         }
-        foreach (var m in _msgs)
-            _messages.Children.Add(Bubble(m));
+        for (var i = 0; i < _msgs.Count; i++)
+            _messages.Children.Add(Bubble(_msgs[i], i));
         if (_sending)
             _messages.Children.Add(new ProgressRing { Width = 20, Height = 20, IsActive = true, HorizontalAlignment = HorizontalAlignment.Left });
         _scroll.UpdateLayout();
         _scroll.ChangeView(null, _scroll.ScrollableHeight, null, disableAnimation: true);
     }
 
-    private UIElement Bubble(Msg m)
+    private UIElement Bubble(Msg m, int index)
     {
         var isUser = m.Role == "user";
         var card = new Border
@@ -214,7 +219,70 @@ public sealed class AiPage : LumarisPage
                 Foreground = isUser ? new SolidColorBrush(Colors.White) : UiKit.PrimaryText,
             },
         };
-        return card;
+        UIElement body = card;
+        if (isUser)
+        {
+            // Bouton « modifier » en survol — édition = troncature + renvoi.
+            var wrap = new Grid();
+            wrap.Children.Add(card);
+            var edit = new Button
+            {
+                Content = "✎", FontSize = 11, Padding = new Thickness(6, 2, 6, 2),
+                Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0),
+                Foreground = UiKit.SecondaryText,
+                Visibility = _sending ? Visibility.Collapsed : Visibility.Visible,
+                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 2, 2, 0),
+            };
+            var idx = index;
+            edit.Click += async (_, _) => await EditMessageAsync(idx);
+            wrap.Children.Add(edit);
+            body = wrap;
+        }
+        var col = new StackPanel
+        {
+            Orientation = Orientation.Vertical, Spacing = 2,
+            HorizontalAlignment = isUser ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+        };
+        col.Children.Add(body);
+        if (m.At != DateTimeOffset.MinValue)
+            col.Children.Add(new TextBlock
+            {
+                Text = m.At.ToLocalTime().ToString("HH:mm"),
+                FontSize = 10, Foreground = UiKit.SecondaryText,
+                Margin = new Thickness(4, 0, 4, 0),
+            });
+        return col;
+    }
+
+    /// Modifier un prompt : tronque la conversation à partir de ce message
+    /// (serveur) puis renvoie le texte édité.
+    private async Task EditMessageAsync(int index)
+    {
+        if (_sending || index < 0 || index >= _msgs.Count || _msgs[index].Role != "user") return;
+        var original = _msgs[index].Text;
+        var box = new TextBox
+        {
+            Text = original, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+            MinHeight = 90, MaxHeight = 220,
+        };
+        var dlg = new ContentDialog
+        {
+            Title = "Modifier le message", XamlRoot = XamlRoot, MinWidth = 380,
+            PrimaryButtonText = "Envoyer", CloseButtonText = "Annuler",
+            Content = box,
+        };
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+        var newText = box.Text.Trim();
+        if (newText.Length == 0 || newText == original) return;
+        if (_conversationId != null)
+        {
+            try { await Api.AiTruncateConversationAsync(_conversationId, "user", original); }
+            catch { /* best-effort */ }
+        }
+        _msgs.RemoveRange(index, _msgs.Count - index);
+        _input.Text = newText;
+        await SendAsync();
     }
 
     private async Task SendAsync()
@@ -224,24 +292,46 @@ public sealed class AiPage : LumarisPage
         _input.Text = "";
         _sending = true;
         _error.IsOpen = false;
-        _msgs.Add(new Msg("user", text));
+        _cts = new CancellationTokenSource();
+        _sendBtn.Content = "■";
+        _msgs.Add(new Msg("user", text, DateTimeOffset.Now));
         RebuildMessages();
         _ring.Visibility = Visibility.Visible;
         try
         {
             var cat = BackendCategory.TryGetValue(_category, out var bc) ? bc : _category;
-            var reply = await Api.AiChatAsync(text, EffectiveModel(), cat, _conversationId);
+            var reply = await Api.AiChatAsync(text, EffectiveModel(), cat, _conversationId, _cts.Token);
             if (reply.ConversationId != null) _conversationId = reply.ConversationId;
-            _msgs.Add(new Msg("assistant", reply.Text.Length == 0 ? "(réponse vide)" : reply.Text));
+            _msgs.Add(new Msg("assistant", reply.Text.Length == 0 ? "(réponse vide)" : reply.Text, DateTimeOffset.Now));
+        }
+        catch (OperationCanceledException)
+        {
+            // Stop demandé : tronque l'échange côté serveur et retire le
+            // message optimiste, comme sur le site.
+            var cid = _conversationId;
+            var lastUser = _msgs.FindLastIndex(m => m.Role == "user");
+            if (cid != null && lastUser >= 0)
+            {
+                try { await Api.AiTruncateConversationAsync(cid, "user", _msgs[lastUser].Text); }
+                catch { /* best-effort */ }
+                _msgs.RemoveRange(lastUser, _msgs.Count - lastUser);
+            }
+            _input.Text = text;
+            _msgs.Add(new Msg("assistant", "Interrompu.", DateTimeOffset.Now));
         }
         catch (Exception ex)
         {
             _error.IsOpen = true; _error.Message = ex.Message;
-            _msgs.Add(new Msg("assistant", $"⚠️ {ex.Message}"));
+            _msgs.Add(new Msg("assistant", $"⚠️ {ex.Message}", DateTimeOffset.Now));
         }
-        _sending = false;
-        _ring.Visibility = Visibility.Collapsed;
-        RebuildMessages();
+        finally
+        {
+            _sending = false;
+            _cts?.Dispose(); _cts = null;
+            _sendBtn.Content = "➤";
+            _ring.Visibility = Visibility.Collapsed;
+            RebuildMessages();
+        }
     }
 
     // MARK: - Historique
@@ -251,13 +341,24 @@ public sealed class AiPage : LumarisPage
         ContentDialog? dlg = null;
         var root = new StackPanel { Spacing = 8 };
 
-        async Task RefreshAsync()
+        var convOffset = 0;
+        var convHasMore = false;
+        Button? moreBtn = null;
+
+        async Task RefreshAsync(bool append = false)
         {
             List<JsonObject> convs;
-            try { convs = await Api.AiConversationsAsync(); }
+            try
+            {
+                var page = await Api.AiConversationsAsync(append ? convOffset : 0);
+                convs = page.Items;
+                convHasMore = page.HasMore && convs.Count > 0;
+            }
             catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; return; }
 
-            root.Children.Clear();
+            if (moreBtn != null) { root.Children.Remove(moreBtn); moreBtn = null; }
+            if (!append) { root.Children.Clear(); convOffset = 0; }
+            convOffset += convs.Count;
             if (convs.Count == 0)
             {
                 root.Children.Add(UiKit.EmptyState("Aucune conversation", "Tes échanges IA apparaîtront ici."));
@@ -292,6 +393,18 @@ public sealed class AiPage : LumarisPage
                 };
                 root.Children.Add(card);
             }
+            if (convHasMore)
+            {
+                moreBtn = new Button
+                {
+                    Content = "Voir plus", FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center,
+                    Padding = new Thickness(12, 6, 12, 6),
+                    Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0),
+                    Foreground = UiKit.SecondaryText,
+                };
+                moreBtn.Click += async (_, _) => await RefreshAsync(append: true);
+                root.Children.Add(moreBtn);
+            }
         }
 
         await RefreshAsync();
@@ -317,7 +430,11 @@ public sealed class AiPage : LumarisPage
                 var text = J.Str(m, "content") is { Length: > 0 } c ? c
                     : J.Str(m, "text") is { Length: > 0 } t ? t
                     : J.Str(m, "message");
-                if (text.Length > 0) _msgs.Add(new Msg(role, text));
+                if (text.Length > 0)
+            {
+                var at = DateTimeOffset.TryParse(J.Str(m, "timestamp"), out var ts) ? ts : DateTimeOffset.MinValue;
+                _msgs.Add(new Msg(role, text, at));
+            }
             }
             _conversationId = id;
             RebuildMessages();
