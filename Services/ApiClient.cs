@@ -85,7 +85,7 @@ public sealed class ApiClient
     public async Task<JsonObject> SubjectsAsync(string action, JsonObject? payload = null) =>
         J.Dict(await CallAsync($"api/subjects/{action}", body: payload));
 
-    /// GET /api/ed/<sub> — les routes ED acceptent les headers filter/new_token.
+    /// GET /api/ed/<sub> — lecture des miroirs ED filtrés, alimentés depuis l'appareil.
     public async Task<JsonObject> EdGetAsync(string subpath, Dictionary<string, string>? headers = null) =>
         J.Dict(await CallAsync($"api/ed/{subpath}", method: "GET", extraHeaders: headers));
 
