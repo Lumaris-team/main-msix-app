@@ -52,6 +52,12 @@ public static class LumaQuizCreateDialog
             var choice = new CheckBox { Content = label, IsChecked = true };
             formatChoices[key] = choice; formatStack.Children.Add(choice);
         }
+        var knowledgeReport = new CheckBox { Content = "Préparer un bilan individuel à la fin", IsChecked = false };
+        var reportHint = new TextBlock
+        {
+            Text = "L’IA repère les notions à revoir pour chaque joueur. Dans l’écran de contrôle, tu pourras choisir qui reçoit son bilan.",
+            FontSize = 11, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap,
+        };
 
         var commentaryEnabled = new CheckBox { Content = "Activer les commentaires de Luma", IsChecked = true };
         var commentaryStyle = new ComboBox { Header = "Ton", HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -72,8 +78,6 @@ public static class LumaQuizCreateDialog
         var graderStatus = new TextBlock { FontSize = 11, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap };
         var graderPanel = new StackPanel { Spacing = 7, Children = { graderProvider, graderModel, graderStatus } };
         var writtenEnabled = formatChoices["written"];
-        graderPanel.Visibility = writtenEnabled.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        writtenEnabled.Toggled += (_, _) => graderPanel.Visibility = writtenEnabled.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
 
         var error = UiKit.ErrorBar(null);
         var progress = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, Visibility = Visibility.Collapsed };
@@ -88,7 +92,8 @@ public static class LumaQuizCreateDialog
         settings.Children.Add(count); settings.Children.Add(difficulty); settings.Children.Add(time); form.Children.Add(settings);
         form.Children.Add(Section("Types de questions", formatStack));
         form.Children.Add(Section("Commentaires de Luma", new StackPanel { Spacing = 7, Children = { commentaryEnabled, commentaryOptions } }));
-        form.Children.Add(Section("Réponses rédigées", graderPanel));
+        form.Children.Add(Section("Bilan individuel", new StackPanel { Spacing = 5, Children = { knowledgeReport, reportHint } }));
+        form.Children.Add(Section("IA de correction et de bilan", graderPanel));
         form.Children.Add(progress); form.Children.Add(error);
 
         var dialog = new ContentDialog
@@ -136,6 +141,16 @@ public static class LumaQuizCreateDialog
         }
 
         graderProvider.SelectionChanged += async (_, _) => await LoadModelsAsync();
+        void SyncGraderPanel()
+        {
+            var needsModel = writtenEnabled.IsChecked == true || knowledgeReport.IsChecked == true;
+            graderPanel.Visibility = needsModel ? Visibility.Visible : Visibility.Collapsed;
+            var hasWritten = writtenEnabled.IsChecked == true;
+            graderProvider.Header = hasWritten ? "IA de correction et de bilan" : "IA du bilan individuel";
+        }
+        writtenEnabled.Toggled += (_, _) => SyncGraderPanel();
+        knowledgeReport.Toggled += (_, _) => SyncGraderPanel();
+        SyncGraderPanel();
         await LoadModelsAsync();
         dialog.PrimaryButtonClick += async (_, args) =>
         {
@@ -147,8 +162,9 @@ public static class LumaQuizCreateDialog
             { error.Message = "Choisis au moins un type de question."; error.IsOpen = true; return; }
             var provider = (graderProvider.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "gemini";
             var model = (graderModel.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
-            if (selectedFormats.Contains("written") && (loadedProvider != provider || model.Length == 0))
-            { error.Message = "Choisis un modèle de correction disponible ou désactive les réponses rédigées."; error.IsOpen = true; return; }
+            var reportEnabled = knowledgeReport.IsChecked == true;
+            if ((selectedFormats.Contains("written") || reportEnabled) && (loadedProvider != provider || model.Length == 0))
+            { error.Message = "Choisis un modèle IA disponible pour la correction ou le bilan."; error.IsOpen = true; return; }
 
             var selectedScope = (scope.SelectedItem as ComboBoxItem)?.Tag;
             var payload = new JsonObject
@@ -157,6 +173,7 @@ public static class LumaQuizCreateDialog
                 ["difficulty"] = (difficulty.SelectedItem as ComboBoxItem)?.Tag is int level ? level : 3,
                 ["time_per_question"] = (int)Math.Clamp(Math.Round(time.Value), 5, 120),
                 ["formats"] = new JsonArray(selectedFormats.Select(format => (JsonNode?)JsonValue.Create(format)).ToArray()),
+                ["knowledge_report"] = new JsonObject { ["enabled"] = reportEnabled },
                 ["commentary"] = new JsonObject
                 {
                     ["enabled"] = commentaryEnabled.IsChecked == true,
@@ -175,7 +192,7 @@ public static class LumaQuizCreateDialog
                 payload["scope"] = "chapter"; payload["chapter_id"] = chapterId; payload["subject_id"] = subjectId;
             }
             else { payload["scope"] = "subject"; payload["subject_id"] = subjectId; }
-            if (selectedFormats.Contains("written")) { payload["grader_provider"] = provider; payload["grader_model"] = model; }
+            if (selectedFormats.Contains("written") || reportEnabled) { payload["grader_provider"] = provider; payload["grader_model"] = model; }
 
             progress.Visibility = Visibility.Visible; dialog.IsPrimaryButtonEnabled = false;
             try

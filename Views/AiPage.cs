@@ -5,7 +5,9 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage.Streams;
 using Lumaris.Services;
 
 namespace Lumaris.Views;
@@ -29,6 +31,7 @@ public sealed class AiPage : LumarisPage
     private string _category = "ai";
     private string _model = "";
     private string? _conversationId;
+    private string? _conversationName;
     private JsonObject _chatPreferences = new()
     {
         ["style"] = "balanced", ["detail"] = "balanced", ["language"] = "auto",
@@ -44,41 +47,54 @@ public sealed class AiPage : LumarisPage
     private readonly ProgressRing _ring;
     private readonly ScrollViewer _scroll;
     private readonly InfoBar _error;
+    private readonly TextBlock _title;
 
     public AiPage()
     {
-        var root = new StackPanel { Padding = new Thickness(20, 12, 20, 12), Spacing = 10 };
-        _scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = root };
-        Content = _scroll;
+        var root = new Grid { RowSpacing = 8 };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Content = root;
 
         var header = new Grid();
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.Children.Add(new TextBlock { Text = "Intelligence IA", FontSize = 28, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.PrimaryText });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _title = new TextBlock { Text = "Nouvelle conversation", FontSize = 24, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.PrimaryText, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        header.Children.Add(_title);
 
-        var histBtn = new Button { Content = "🕘", FontSize = 15, Padding = new Thickness(10, 6, 10, 6), ToolTipService.ToolTip = "Conversations" };
+        var histBtn = new Button { Content = "◷", FontSize = 17, Padding = new Thickness(10, 6, 10, 6), ToolTipService.ToolTip = "Historique des conversations" };
         histBtn.Click += async (_, _) => await ShowHistoryAsync();
         Grid.SetColumn(histBtn, 1); header.Children.Add(histBtn);
 
+        var usageBtn = new Button { Content = "▥", FontSize = 16, Padding = new Thickness(10, 6, 10, 6), ToolTipService.ToolTip = "Utilisation IA" };
+        usageBtn.Click += async (_, _) => await ShowUsageAsync();
+        Grid.SetColumn(usageBtn, 2); header.Children.Add(usageBtn);
+
         var newBtn = new Button { Content = "＋", FontSize = 15, Padding = new Thickness(10, 6, 10, 6), ToolTipService.ToolTip = "Nouvelle conversation" };
-        newBtn.Click += (_, _) => { _conversationId = null; _msgs.Clear(); RebuildMessages(); };
-        Grid.SetColumn(newBtn, 2); header.Children.Add(newBtn);
+        newBtn.Click += (_, _) => StartNewConversation();
+        Grid.SetColumn(newBtn, 3); header.Children.Add(newBtn);
         var preferencesBtn = new Button { Content = "⚙", FontSize = 15, Padding = new Thickness(10, 6, 10, 6), ToolTipService.ToolTip = "Personnaliser les réponses" };
         preferencesBtn.Click += async (_, _) => await ShowPreferencesAsync();
-        Grid.SetColumn(preferencesBtn, 3); header.Children.Add(preferencesBtn);
-        root.Children.Add(header);
+        Grid.SetColumn(preferencesBtn, 4); header.Children.Add(preferencesBtn);
+        header.Margin = new Thickness(20, 10, 20, 0);
+        Grid.SetRow(header, 0); root.Children.Add(header);
 
         // Sélecteur catégorie + modèles
         _modelBar = new StackPanel { Spacing = 8 };
-        root.Children.Add(_modelBar);
-
-        _error = UiKit.ErrorBar(null); root.Children.Add(_error);
+        _error = UiKit.ErrorBar(null);
 
         // Messages
         _messages = new StackPanel { Spacing = 10 };
-        root.Children.Add(_messages);
+        var chatContent = new StackPanel { Spacing = 10, Margin = new Thickness(20, 8, 20, 12) };
+        chatContent.Children.Add(_modelBar);
+        chatContent.Children.Add(_error);
+        chatContent.Children.Add(_messages);
+        _scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = chatContent };
+        Grid.SetRow(_scroll, 1); root.Children.Add(_scroll);
         RebuildMessages();
 
         // Barre de saisie
@@ -93,7 +109,8 @@ public sealed class AiPage : LumarisPage
         _input.KeyDown += (_, e) =>
         {
             var ch = e.Key == Windows.System.VirtualKey.Enter;
-            if (ch && !e.Handled) { e.Handled = true; _ = SendAsync(); }
+            var shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+            if (ch && !shift && !e.Handled) { e.Handled = true; _ = SendAsync(); }
         };
         Grid.SetColumn(_input, 0); inputRow.Children.Add(_input);
         _sendBtn = new Button { Content = "➤", FontSize = 16, Width = 44, Height = 44, Padding = new Thickness(0), CornerRadius = new CornerRadius(22) };
@@ -103,10 +120,17 @@ public sealed class AiPage : LumarisPage
             else await SendAsync();
         };
         Grid.SetColumn(_sendBtn, 1); inputRow.Children.Add(_sendBtn);
-        root.Children.Add(inputRow);
-
         _ring = new ProgressRing { Width = 18, Height = 18, IsActive = true, Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Left };
-        root.Children.Add(_ring);
+        var composer = new StackPanel { Spacing = 5, Margin = new Thickness(20, 0, 20, 10) };
+        composer.Children.Add(inputRow);
+        var hint = new Grid();
+        hint.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        hint.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        hint.Children.Add(_ring);
+        var hintText = new TextBlock { Text = "Entrée pour envoyer · Maj + Entrée pour aller à la ligne · Vérifie les informations importantes", FontSize = 10, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(hintText, 1); hint.Children.Add(hintText);
+        composer.Children.Add(hint);
+        Grid.SetRow(composer, 2); root.Children.Add(composer);
 
         Loaded += async (_, _) => await LoadCategoriesAsync();
     }
@@ -267,7 +291,17 @@ public sealed class AiPage : LumarisPage
         _messages.Children.Clear();
         if (_msgs.Count == 0 && !_sending)
         {
-            _messages.Children.Add(UiKit.EmptyState("Intelligence IA", "Pose une question — le modèle choisi te répond."));
+            var welcome = new StackPanel { Spacing = 8, MaxWidth = 680, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 30, 0, 22) };
+            welcome.Children.Add(new TextBlock { Text = "LUMARIS · ASSISTANT IA", FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.Accent, CharacterSpacing = 120 });
+            welcome.Children.Add(new TextBlock { Text = "Qu’est-ce qu’on explore ?", FontSize = 25, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.PrimaryText });
+            welcome.Children.Add(new TextBlock { Text = "Pose une question, demande une explication ou prépare une méthode de travail.", FontSize = 13, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) });
+            foreach (var prompt in new[] { "Explique-moi une notion pas à pas", "Aide-moi à réviser avec des exemples" })
+            {
+                var suggestion = new Button { Content = prompt, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(12, 9, 12, 9) };
+                suggestion.Click += (_, _) => { _input.Text = prompt; _input.Focus(FocusState.Programmatic); };
+                welcome.Children.Add(suggestion);
+            }
+            _messages.Children.Add(welcome);
             return;
         }
         for (var i = 0; i < _msgs.Count; i++)
@@ -322,7 +356,7 @@ public sealed class AiPage : LumarisPage
             HorizontalAlignment = isUser ? HorizontalAlignment.Right : HorizontalAlignment.Left,
         };
         col.Children.Add(body);
-        if (!isUser)
+        if (!isUser && !m.Text.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
         {
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Left };
             var copy = new Button { Content = "Copier la réponse", FontSize = 11, Padding = new Thickness(9, 4, 9, 4), Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0), Foreground = UiKit.SecondaryText };
@@ -351,6 +385,17 @@ public sealed class AiPage : LumarisPage
     /// Les blocs de code gardent leur police monospace et leur bouton Copier.
     private static UIElement RenderAssistantBody(string text)
     {
+        if (text.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+        {
+            var image = new Image { MaxWidth = 680, MaxHeight = 540, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left };
+            _ = LoadDataImageAsync(image, text);
+            return new Border
+            {
+                CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(1),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(0x33, 0xD4, 0xD7, 0xFF)),
+                Child = image,
+            };
+        }
         var content = new StackPanel { Spacing = 8, MaxWidth = 530 };
         var matches = System.Text.RegularExpressions.Regex.Matches(
             text, @"```([^\r\n`]*)\r?\n([\s\S]*?)```",
@@ -385,6 +430,27 @@ public sealed class AiPage : LumarisPage
         return content;
     }
 
+    private static async Task LoadDataImageAsync(Image image, string dataUrl)
+    {
+        try
+        {
+            var comma = dataUrl.IndexOf(',');
+            if (comma < 0) return;
+            var bytes = Convert.FromBase64String(dataUrl[(comma + 1)..]);
+            var stream = new InMemoryRandomAccessStream();
+            var writer = new DataWriter(stream);
+            writer.WriteBytes(bytes);
+            await writer.StoreAsync();
+            writer.DetachStream(); writer.Dispose();
+            stream.Seek(0);
+            var bitmap = new BitmapImage();
+            await bitmap.SetSourceAsync(stream);
+            image.Source = bitmap;
+            stream.Dispose();
+        }
+        catch { }
+    }
+
     private static void AppendMarkdown(StackPanel target, string source)
     {
         var lines = source.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
@@ -400,6 +466,48 @@ public sealed class AiPage : LumarisPage
         {
             var line = lines[i].TrimEnd();
             if (line.Length == 0) { FlushParagraph(); continue; }
+            if (line.TrimStart().StartsWith(":::", StringComparison.Ordinal) && line.Trim() != ":::")
+            {
+                FlushParagraph();
+                var kind = line.Trim()[3..].Trim();
+                var innerLines = new List<string>();
+                var closed = false;
+                while (i + 1 < lines.Length)
+                {
+                    i++;
+                    if (lines[i].Trim() == ":::") { closed = true; break; }
+                    innerLines.Add(lines[i]);
+                }
+                if (!closed)
+                {
+                    paragraph.Add(line);
+                    paragraph.AddRange(innerLines);
+                    continue;
+                }
+                var title = kind.ToLowerInvariant() switch
+                {
+                    "copier" or "copy" or "acopier" or "copyable" => "Bloc à copier",
+                    "note" or "important" => "À retenir",
+                    "attention" or "piege" => "Attention",
+                    "exemple" => "Exemple",
+                    "methode" => "Méthode",
+                    "formule" => "Formule",
+                    "definition" => "Définition",
+                    "synthetise" => "Synthèse",
+                    "astuce" => "Astuce",
+                    _ => kind,
+                };
+                var boxContent = new StackPanel { Spacing = 5 };
+                boxContent.Children.Add(new TextBlock { Text = title.ToUpperInvariant(), FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.Accent });
+                AppendMarkdown(boxContent, string.Join("\n", innerLines));
+                target.Children.Add(new Border
+                {
+                    CornerRadius = new CornerRadius(11), Padding = new Thickness(11),
+                    BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(Color.FromArgb(0x33, 0x7C, 0xD5, 0xF5)),
+                    Background = new SolidColorBrush(Color.FromArgb(0x12, 0x7C, 0xD5, 0xF5)), Child = boxContent,
+                });
+                continue;
+            }
             if (line.Trim() == "---" || line.Trim() == "***")
             {
                 FlushParagraph();
@@ -496,7 +604,7 @@ public sealed class AiPage : LumarisPage
             FontWeight = heading ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
             FontStyle = italic ? Windows.UI.Text.FontStyle.Italic : Windows.UI.Text.FontStyle.Normal,
         };
-        var matches = System.Text.RegularExpressions.Regex.Matches(text, @"(\*\*[^*]+\*\*|__.+?__|`[^`]+`|\*[^*]+\*|_[^_]+_)");
+        var matches = System.Text.RegularExpressions.Regex.Matches(text, @"(\*\*[^*]+\*\*|__.+?__|`[^`]+`|\$[^$\r\n]+\$|\*[^*]+\*|_[^_]+_)");
         var offset = 0;
         foreach (System.Text.RegularExpressions.Match match in matches)
         {
@@ -509,6 +617,10 @@ public sealed class AiPage : LumarisPage
             else if (value.StartsWith('`'))
             {
                 block.Inlines.Add(new Run { Text = value[1..^1], FontFamily = new FontFamily("Consolas"), Foreground = UiKit.Accent });
+            }
+            else if (value.StartsWith('$'))
+            {
+                block.Inlines.Add(new Run { Text = value[1..^1], FontFamily = new FontFamily("Cambria Math"), Foreground = UiKit.Accent });
             }
             else
             {
@@ -533,13 +645,15 @@ public sealed class AiPage : LumarisPage
     /// chaque bloc a son propre bouton de copie sans recopier la réponse entière.
     private static IEnumerable<(string Label, string Text)> ExplicitBlocks(string text)
     {
-        var matches = System.Text.RegularExpressions.Regex.Matches(text, "```([^\\r\\n`]*)\\r?\\n([\\s\\S]*?)```", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        var matches = System.Text.RegularExpressions.Regex.Matches(text,
+            "```(?<language>[^\\r\\n`]*)\\r?\\n(?<code>[\\s\\S]*?)```|:::(?:copier|copy|acopier|copyable)\\r?\\n(?<copy>[\\s\\S]*?)\\r?\\n:::",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         var index = 0;
         foreach (System.Text.RegularExpressions.Match match in matches)
         {
-            var language = match.Groups[1].Value.Trim();
-            var label = language.Length > 0 ? $"le bloc {language}" : $"le bloc {++index}";
-            var value = match.Groups[2].Value.Trim();
+            var language = match.Groups["language"].Value.Trim();
+            var value = match.Groups["copy"].Success ? match.Groups["copy"].Value.Trim() : match.Groups["code"].Value.Trim();
+            var label = match.Groups["copy"].Success ? "le bloc à copier" : language.Length > 0 ? $"le bloc {language}" : $"le bloc {++index}";
             if (value.Length > 0) yield return (label, value);
         }
     }
@@ -579,6 +693,11 @@ public sealed class AiPage : LumarisPage
         var text = _input.Text.Trim();
         if (text.Length == 0 || _sending) return;
         _input.Text = "";
+        if (_conversationId == null)
+        {
+            _conversationName = text.Length > 42 ? text[..42] + "…" : text;
+            UpdateTitle();
+        }
         _sending = true;
         _error.IsOpen = false;
         _cts = new CancellationTokenSource();
@@ -589,7 +708,7 @@ public sealed class AiPage : LumarisPage
         try
         {
             var cat = BackendCategory.TryGetValue(_category, out var bc) ? bc : _category;
-            var reply = await Api.AiChatAsync(text, EffectiveModel(), cat, _conversationId, (JsonObject)_chatPreferences.DeepClone(), _cts.Token);
+            var reply = await Api.AiChatAsync(text, EffectiveModel(), cat, _conversationId, (JsonObject)_chatPreferences.DeepClone(), _cts.Token, _conversationName);
             if (reply.ConversationId != null) _conversationId = reply.ConversationId;
             _msgs.Add(new Msg("assistant", reply.Text.Length == 0 ? "(réponse vide)" : reply.Text, DateTimeOffset.Now));
         }
@@ -599,10 +718,13 @@ public sealed class AiPage : LumarisPage
             // message optimiste, comme sur le site.
             var cid = _conversationId;
             var lastUser = _msgs.FindLastIndex(m => m.Role == "user");
-            if (cid != null && lastUser >= 0)
+            if (lastUser >= 0)
             {
-                try { await Api.AiTruncateConversationAsync(cid, "user", _msgs[lastUser].Text); }
-                catch { /* best-effort */ }
+                if (cid != null)
+                {
+                    try { await Api.AiTruncateConversationAsync(cid, "user", _msgs[lastUser].Text); }
+                    catch { /* best-effort */ }
+                }
                 _msgs.RemoveRange(lastUser, _msgs.Count - lastUser);
             }
             _input.Text = text;
@@ -679,7 +801,7 @@ public sealed class AiPage : LumarisPage
                 card.PointerPressed += async (_, _) =>
                 {
                     dlg?.Hide();
-                    await LoadConversationAsync(cid);
+                    await LoadConversationAsync(cid, name);
                 };
                 root.Children.Add(card);
             }
@@ -707,7 +829,70 @@ public sealed class AiPage : LumarisPage
         await dlg.ShowAsync();
     }
 
-    private async Task LoadConversationAsync(string id)
+    private void StartNewConversation()
+    {
+        _cts?.Cancel();
+        _conversationId = null;
+        _conversationName = null;
+        _input.Text = "";
+        _msgs.Clear();
+        _error.IsOpen = false;
+        UpdateTitle();
+        RebuildMessages();
+    }
+
+    private void UpdateTitle() => _title.Text = _conversationName ?? "Nouvelle conversation";
+
+    private async Task ShowUsageAsync()
+    {
+        try
+        {
+            var limits = await Api.AiLimitsAsync();
+            var daily = J.Dict(limits["daily"]);
+            var used = J.Int(daily, "used");
+            var models = J.Objects(limits["models"]).Where(item => J.Int(item, "consumption") > 0).ToList();
+            var content = new StackPanel { Spacing = 10, MinWidth = 390 };
+            var summary = new Grid { ColumnSpacing = 10 };
+            summary.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            summary.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var tokenCard = UiKit.Card(12);
+            var tokenBody = new StackPanel { Spacing = 3 };
+            tokenBody.Children.Add(new TextBlock { Text = "TOKENS UTILISÉS", FontSize = 10, Foreground = UiKit.SecondaryText });
+            tokenBody.Children.Add(new TextBlock { Text = used.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("fr-FR")), FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.PrimaryText });
+            UiKit.SetCardContent(tokenCard, tokenBody);
+            var modelCard = UiKit.Card(12);
+            var modelBody = new StackPanel { Spacing = 3 };
+            modelBody.Children.Add(new TextBlock { Text = "MODÈLES SOLLICITÉS", FontSize = 10, Foreground = UiKit.SecondaryText });
+            modelBody.Children.Add(new TextBlock { Text = models.Count.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("fr-FR")), FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.PrimaryText });
+            UiKit.SetCardContent(modelCard, modelBody);
+            Grid.SetColumn(tokenCard, 0); summary.Children.Add(tokenCard);
+            Grid.SetColumn(modelCard, 1); summary.Children.Add(modelCard);
+            content.Children.Add(new TextBlock { Text = "Tokens enregistrés par la passerelle IA aujourd’hui.", FontSize = 12, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap });
+            content.Children.Add(summary);
+            content.Children.Add(new TextBlock { Text = "Consommation par modèle", FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = UiKit.PrimaryText, Margin = new Thickness(0, 4, 0, 0) });
+            if (models.Count == 0) content.Children.Add(new TextBlock { Text = "Aucun modèle utilisé aujourd’hui.", FontSize = 12, Foreground = UiKit.SecondaryText });
+            foreach (var item in models)
+            {
+                var row = new Grid { ColumnSpacing = 12 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.Children.Add(new TextBlock { Text = J.Str(item, "name"), FontSize = 12, Foreground = UiKit.PrimaryText, TextTrimming = TextTrimming.CharacterEllipsis });
+                var formatted = J.Int(item, "consumption").ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("fr-FR"));
+                var count = new TextBlock { Text = $"{formatted} tokens", FontSize = 11, Foreground = UiKit.Accent };
+                Grid.SetColumn(count, 1); row.Children.Add(count);
+                var card = UiKit.Card(9); UiKit.SetCardContent(card, row); content.Children.Add(card);
+            }
+            var dialog = new ContentDialog
+            {
+                Title = "Utilisation IA", Content = new ScrollViewer { Content = content, MaxHeight = 560 },
+                CloseButtonText = "Fermer", XamlRoot = XamlRoot,
+            };
+            await dialog.ShowAsync();
+        }
+        catch (Exception ex) { _error.IsOpen = true; _error.Message = "Utilisation indisponible : " + ex.Message; }
+    }
+
+    private async Task LoadConversationAsync(string id, string title)
     {
         try
         {
@@ -727,6 +912,8 @@ public sealed class AiPage : LumarisPage
             }
             }
             _conversationId = id;
+            _conversationName = title;
+            UpdateTitle();
             RebuildMessages();
         }
         catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; }

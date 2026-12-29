@@ -6,6 +6,22 @@ namespace Lumaris.Services;
 /// tables de tâches + matières/chapitres + métadonnées de lookup.
 public sealed class Store
 {
+    public static readonly (string Key, string Label)[] TaskFieldOptions =
+    {
+        ("priority_id", "Priorité"), ("attention_level_id", "Attention"),
+        ("subject_id", "Matière"), ("chapter_id", "Chapitre"),
+        ("methods_id", "Méthode"), ("learn_method", "Méthode d’apprentissage"),
+        ("flags_id", "Drapeau"), ("labels_id", "Étiquette"), ("type_id", "Type"),
+        ("path", "Dossier"), ("text_body", "Détails"), ("comments", "Commentaires"),
+        ("linked_action", "Action liée"), ("remind_date", "Échéance"),
+        ("reminder", "Rappel"), ("push_tasks", "Notifications"), ("duration", "Durée estimée"),
+        ("steps", "Étapes"), ("urls", "Liens"), ("attachements_id", "Pièces jointes"),
+        ("is_homework", "Marqueur devoir"), ("after_class", "Après le cours"),
+        ("scope", "Domaine"), ("daypart", "Moment de la journée"), ("chapter_part_id", "Partie du chapitre"),
+        ("ai_comments", "Commentaire IA"), ("homeworks_id", "Devoir ÉcoleDirecte"), ("ed_blocks", "Interactions ÉcoleDirecte"),
+        ("frequency", "Récurrence"), ("periods", "Périodes incluses"), ("excludes_periods", "Périodes exclues"),
+    };
+    public const string TaskFieldsSetting = "tasks.field_visibility";
     public static readonly string[] TableOrder =
         { "tasks", "repeat_tasks", "events", "repeat_events", "trash_tasks", "trash_events" };
 
@@ -23,6 +39,7 @@ public sealed class Store
     public List<JsonObject> Subjects { get; private set; } = new();
     public List<JsonObject> Chapters { get; private set; } = new();
     public Dictionary<string, List<JsonObject>> Meta { get; private set; } = new();
+    public Dictionary<string, bool> TaskFieldVisibility { get; private set; } = TaskFieldOptions.ToDictionary(x => x.Key, _ => true);
     public bool IsLoading { get; private set; }
     public string? LastError { get; private set; }
     public event EventHandler? Changed;
@@ -54,10 +71,15 @@ public sealed class Store
             {
                 try { return await _api.CustomizationAsync(); } catch { return new JsonObject(); }
             });
+            var workspacePrefsTask = Task.Run(async () =>
+            {
+                try { return await _api.WorkspacePrefsAsync(); } catch { return new JsonObject(); }
+            });
 
             await Task.WhenAll(tasksResp, subjectsResp, metaResp);
             var t = await tasksResp; var s = await subjectsResp; var m = await metaResp;
             var settings = await settingsTask;
+            var workspacePrefs = await workspacePrefsTask;
 
             var tables = new Dictionary<string, List<JsonObject>>();
             if (t["tables"] is JsonObject tObj)
@@ -69,6 +91,13 @@ public sealed class Store
                 foreach (var (k, v) in mObj) meta[k] = J.Objects(v);
 
             Tables = tables; Meta = meta;
+            if (workspacePrefs[TaskFieldsSetting] is JsonObject entry && entry["value"] is JsonObject visibility)
+            {
+                TaskFieldVisibility = TaskFieldOptions.ToDictionary(x => x.Key, x =>
+                {
+                    try { return visibility[x.Key]?.GetValue<bool>() ?? true; } catch { return true; }
+                });
+            }
             ThemeService.Apply(settings);
             Emit();
             _ = Task.Run(PersistAndDumpAsync);
@@ -78,6 +107,27 @@ public sealed class Store
             LastError = e.Message;
         }
         finally { IsLoading = false; Emit(); _loadGate.Release(); }
+    }
+
+    public bool TaskFieldIsVisible(string key) => !TaskFieldVisibility.TryGetValue(key, out var visible) || visible;
+
+    public void ApplyTaskFieldVisibility(JsonObject value)
+    {
+        TaskFieldVisibility = TaskFieldOptions.ToDictionary(x => x.Key, x =>
+        {
+            try { return value[x.Key]?.GetValue<bool>() ?? true; } catch { return true; }
+        });
+        Emit();
+    }
+
+    public async Task SetTaskFieldVisibilityAsync(string key, bool visible)
+    {
+        if (TaskFieldOptions.All(x => x.Key != key)) return;
+        TaskFieldVisibility[key] = visible;
+        var value = new JsonObject();
+        foreach (var (field, _) in TaskFieldOptions) value[field] = TaskFieldIsVisible(field);
+        await _api.SaveWorkspacePrefAsync(TaskFieldsSetting, value);
+        Emit();
     }
 
     private void HydrateFromMirror()

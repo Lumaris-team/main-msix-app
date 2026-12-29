@@ -115,7 +115,7 @@ public sealed class SettingsPage : LumarisPage
             : _section == "interface"
                 ? new[] { ("interface", "Interface"), ("accessibility", "Accessibilité") }
                 : _section == "school"
-                    ? new[] { ("notes", "Notes"), ("homework", "Devoirs") }
+                    ? new[] { ("notes", "Notes"), ("homework", "Devoirs"), ("task-fields", "Champs des tâches") }
                     : _section == "ai"
                         ? new[] { ("ai-translation", "Traducteur") }
                         : new[] { ("server-overview", "État du service"), ("server-updates", "Mises à jour") };
@@ -692,6 +692,35 @@ public sealed class SettingsPage : LumarisPage
         _root.Children.Add(homeworkCard);
         _subpartAnchors["homework"] = homeworkCard;
 
+        var taskFieldsCard = UiKit.Card(16);
+        var taskFields = new StackPanel { Spacing = 8 };
+        taskFields.Children.Add(SectionTitle("Champs des tâches"));
+        taskFields.Children.Add(new TextBlock
+        {
+            Text = "Un champ masqué n’est plus affiché ni modifiable. Ses données restent enregistrées et reviennent si vous le réactivez.",
+            TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = UiKit.SecondaryText,
+        });
+        foreach (var (key, label) in Store.TaskFieldOptions)
+        {
+            var toggle = new ToggleSwitch { Header = label, IsOn = Store.TaskFieldIsVisible(key) };
+            toggle.Toggled += async (_, _) =>
+            {
+                try
+                {
+                    await Store.SetTaskFieldVisibilityAsync(key, toggle.IsOn);
+                    if (_displayPrefsStatus != null) _displayPrefsStatus.Text = "Champs synchronisés avec Lumaris.";
+                }
+                catch (Exception ex)
+                {
+                    if (_displayPrefsStatus != null) _displayPrefsStatus.Text = $"Synchronisation impossible : {ex.Message}";
+                }
+            };
+            taskFields.Children.Add(toggle);
+        }
+        UiKit.SetCardContent(taskFieldsCard, taskFields);
+        _root.Children.Add(taskFieldsCard);
+        _subpartAnchors["task-fields"] = taskFieldsCard;
+
         // Keep each major settings category on its own screen. The shared
         // preference record still saves all values together, but the visible
         // subpart menu must only point at cards in the current category.
@@ -699,8 +728,10 @@ public sealed class SettingsPage : LumarisPage
         {
             _root.Children.Remove(notesCard);
             _root.Children.Remove(homeworkCard);
+            _root.Children.Remove(taskFieldsCard);
             _subpartAnchors.Remove("notes");
             _subpartAnchors.Remove("homework");
+            _subpartAnchors.Remove("task-fields");
         }
         else
         {
@@ -734,6 +765,8 @@ public sealed class SettingsPage : LumarisPage
         try
         {
             var prefs = await Api.WorkspacePrefsAsync();
+            if (prefs[Store.TaskFieldsSetting] is JsonObject taskFieldsEntry && taskFieldsEntry["value"] is JsonObject taskFieldsValue)
+                Store.ApplyTaskFieldVisibility(taskFieldsValue);
             if (prefs["app.settings.display"] is JsonObject entry && entry["value"] is JsonObject value)
             {
                 _densityCompact = J.Str(value, "density") == "compact";

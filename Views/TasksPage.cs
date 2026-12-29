@@ -36,6 +36,7 @@ public sealed class TasksPage : LumarisPage
     private readonly StackPanel _root;
     private readonly ItemsRepeater _list;
     private readonly TextBox _search;
+    private readonly StackPanel _taskControls;
     private readonly InfoBar _error;
     private readonly ScrollViewer _scroll;
 
@@ -61,10 +62,9 @@ public sealed class TasksPage : LumarisPage
         Grid.SetColumn(searchRow, 0); header.Children.Add(searchRow);
 
         // Group / sort controls
-        var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
-        controls.Children.Add(MakeCombo(GroupOptions, _groupBy, v => { _groupBy = v; SavePrefs(); Rebuild(); }));
-        controls.Children.Add(MakeSortCombo());
-        Grid.SetColumn(controls, 1); header.Children.Add(controls);
+        _taskControls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+        BuildTaskControls();
+        Grid.SetColumn(_taskControls, 1); header.Children.Add(_taskControls);
         _root.Children.Add(header);
 
         // Filtres
@@ -136,10 +136,10 @@ public sealed class TasksPage : LumarisPage
         return cb;
     }
 
-    private UIElement MakeSortCombo()
+    private UIElement MakeSortCombo((string Key, string Label)[] options)
     {
         var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        sp.Children.Add(MakeCombo(SortOptions, _sortBy, v =>
+        sp.Children.Add(MakeCombo(options, _sortBy, v =>
         {
             _sortBy = v;
             _sortDir = v is "priority" or "recent" ? -1 : 1;
@@ -149,6 +149,22 @@ public sealed class TasksPage : LumarisPage
         flip.Click += (_, _) => { _sortDir = -_sortDir; flip.Content = _sortDir == 1 ? "↑" : "↓"; SavePrefs(); Rebuild(); };
         sp.Children.Add(flip);
         return sp;
+    }
+
+    private void BuildTaskControls()
+    {
+        var groups = GroupOptions.Where(option => GroupField(option.Key) is not string field || Store.TaskFieldIsVisible(field)).ToArray();
+        if (groups.All(option => option.Key != _groupBy)) _groupBy = "none";
+        var sorts = SortOptions.Where(option => option.Key switch
+        {
+            "priority" => Store.TaskFieldIsVisible("priority_id"),
+            "date" => Store.TaskFieldIsVisible("remind_date"),
+            _ => true,
+        }).ToArray();
+        if (sorts.All(option => option.Key != _sortBy)) _sortBy = "title";
+        _taskControls.Children.Clear();
+        _taskControls.Children.Add(MakeCombo(groups, _groupBy, v => { _groupBy = v; SavePrefs(); Rebuild(); }));
+        _taskControls.Children.Add(MakeSortCombo(sorts));
     }
 
     // ----- Données -----
@@ -177,7 +193,7 @@ public sealed class TasksPage : LumarisPage
         if (_query.Length == 0) return true;
         var q = _query.ToLowerInvariant();
         return J.Str(row, "title").ToLowerInvariant().Contains(q) ||
-               J.Str(row, "text_body").ToLowerInvariant().Contains(q);
+               (Store.TaskFieldIsVisible("text_body") && J.Str(row, "text_body").ToLowerInvariant().Contains(q));
     }
 
     private static bool IsToday(string table, JsonObject row)
@@ -314,6 +330,12 @@ public sealed class TasksPage : LumarisPage
         return result;
     }
 
+    private static string? GroupField(string key) => key switch
+    {
+        "due" => "remind_date", "subject" => "subject_id", "priority" => "priority_id", "label" => "labels_id",
+        "type" => "type_id", "path" => "path", _ => null,
+    };
+
     private (string Key, string Title, string Color) AttrGroup((string Table, JsonObject Row) e)
     {
         var row = e.Row;
@@ -344,6 +366,7 @@ public sealed class TasksPage : LumarisPage
 
     private void Rebuild()
     {
+        BuildTaskControls();
         var groups = BuildGroups();
         // Aplatit headers + lignes dans une seule liste pour l'ItemsRepeater
         var flat = new List<TaskItem>();
@@ -398,7 +421,7 @@ public sealed class TasksPage : LumarisPage
             TextWrapping = TextWrapping.Wrap,
         });
         var meta = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        if (d.HasValue)
+        if (Store.TaskFieldIsVisible("remind_date") && d.HasValue)
         {
             var overdue = d.Value < DateTime.Today && !done;
             meta.Children.Add(new TextBlock
@@ -407,7 +430,7 @@ public sealed class TasksPage : LumarisPage
                 Foreground = new SolidColorBrush(overdue ? Microsoft.UI.Color.FromArgb(255, 0xEF, 0x53, 0x50) : Microsoft.UI.Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF)),
             });
         }
-        if (J.Int(row, "chapter_id") > 0)
+        if (Store.TaskFieldIsVisible("chapter_id") && J.Int(row, "chapter_id") > 0)
         {
             var chip = new Border
             {
@@ -417,10 +440,10 @@ public sealed class TasksPage : LumarisPage
             };
             meta.Children.Add(chip);
         }
-        if (J.Str(row, "frequency").Length > 0)
+        if (Store.TaskFieldIsVisible("frequency") && J.Str(row, "frequency").Length > 0)
             meta.Children.Add(new FontIcon { Glyph = "\uE8D1", FontSize = 12, Foreground = UiKit.SecondaryText });
         var dur = J.FmtDuration(J.Int(row, "duration"));
-        if (dur.Length > 0)
+        if (Store.TaskFieldIsVisible("duration") && dur.Length > 0)
             meta.Children.Add(new TextBlock { Text = dur, FontSize = 11, Foreground = UiKit.Accent, VerticalAlignment = VerticalAlignment.Center });
         body.Children.Add(meta);
         Grid.SetColumn(body, 1); grid.Children.Add(body);
@@ -496,20 +519,20 @@ public sealed class TasksPage : LumarisPage
             sp.Children.Add(rowPanel);
         }
 
-        Field("Échéance", J.FmtDateTime(J.RowDate(row, table)));
+        if (Store.TaskFieldIsVisible("remind_date")) Field("Échéance", J.FmtDateTime(J.RowDate(row, table)));
         var durEst = J.FmtDuration(J.Int(row, "duration"));
-        if (durEst.Length > 0) Field("Durée estimée", durEst);
-        if (J.Str(row, "frequency").Length > 0)
+        if (Store.TaskFieldIsVisible("duration") && durEst.Length > 0) Field("Durée estimée", durEst);
+        if (Store.TaskFieldIsVisible("frequency") && J.Str(row, "frequency").Length > 0)
             Field("Fréquence", J.Str(row, "frequency") switch
             {
                 "daily" => "Quotidien", "weekly" => "Hebdomadaire", "monthly" => "Mensuel",
                 "yearly" => "Annuel", "custom" => "Personnalisé", var f => f,
             });
-        if (J.Int(row, "subject_id") > 0) Field("Matière", Store.SubjectName(J.Int(row, "subject_id")));
-        if (J.Int(row, "chapter_id") > 0) Field("Chapitre", Store.ChapterName(J.Int(row, "chapter_id")));
-        if (J.Str(row, "linked_action").Length > 0) Field("Action", J.Str(row, "linked_action"));
-        if (J.Str(row, "text_body").Length > 0) Field("Détails", J.Str(row, "text_body"));
-        if (J.Str(row, "comments").Length > 0) Field("Commentaires", J.Str(row, "comments"));
+        if (Store.TaskFieldIsVisible("subject_id") && J.Int(row, "subject_id") > 0) Field("Matière", Store.SubjectName(J.Int(row, "subject_id")));
+        if (Store.TaskFieldIsVisible("chapter_id") && J.Int(row, "chapter_id") > 0) Field("Chapitre", Store.ChapterName(J.Int(row, "chapter_id")));
+        if (Store.TaskFieldIsVisible("linked_action") && J.Str(row, "linked_action").Length > 0) Field("Action", J.Str(row, "linked_action"));
+        if (Store.TaskFieldIsVisible("text_body") && J.Str(row, "text_body").Length > 0) Field("Détails", J.Str(row, "text_body"));
+        if (Store.TaskFieldIsVisible("comments") && J.Str(row, "comments").Length > 0) Field("Commentaires", J.Str(row, "comments"));
 
         var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Right };
         var edit = new Button { Content = "Modifier" };

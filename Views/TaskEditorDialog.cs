@@ -64,6 +64,24 @@ public sealed class TaskEditorDialog : ContentDialog
             : table;
         _entityTypeKey = taskTable;
 
+        bool FieldVisible(string key) => store.TaskFieldIsVisible(key);
+        _body.Visibility = FieldVisible("text_body") ? Visibility.Visible : Visibility.Collapsed;
+        _comments.Visibility = FieldVisible("comments") ? Visibility.Visible : Visibility.Collapsed;
+        _isHomework.Visibility = FieldVisible("is_homework") ? Visibility.Visible : Visibility.Collapsed;
+        _pushTasks.Visibility = FieldVisible("push_tasks") ? Visibility.Visible : Visibility.Collapsed;
+        _hasDate.Visibility = FieldVisible("remind_date") ? Visibility.Visible : Visibility.Collapsed;
+        _remind.Visibility = FieldVisible("reminder") ? Visibility.Visible : Visibility.Collapsed;
+        _durHours.Visibility = FieldVisible("duration") ? Visibility.Visible : Visibility.Collapsed;
+        _durMinutes.Visibility = FieldVisible("duration") ? Visibility.Visible : Visibility.Collapsed;
+        _subject.Visibility = FieldVisible("subject_id") ? Visibility.Visible : Visibility.Collapsed;
+        _chapter.Visibility = FieldVisible("chapter_id") ? Visibility.Visible : Visibility.Collapsed;
+        _method.Visibility = FieldVisible("methods_id") ? Visibility.Visible : Visibility.Collapsed;
+        _priority.Visibility = FieldVisible("priority_id") ? Visibility.Visible : Visibility.Collapsed;
+        _attention.Visibility = FieldVisible("attention_level_id") ? Visibility.Visible : Visibility.Collapsed;
+        _flag.Visibility = FieldVisible("flags_id") ? Visibility.Visible : Visibility.Collapsed;
+        _label.Visibility = FieldVisible("labels_id") ? Visibility.Visible : Visibility.Collapsed;
+        _action.Visibility = FieldVisible("linked_action") ? Visibility.Visible : Visibility.Collapsed;
+
         Title = isNew ? "Nouvelle tâche" : "Modifier";
         PrimaryButtonText = "Enregistrer";
         CloseButtonText = "Annuler";
@@ -258,6 +276,13 @@ public sealed class TaskEditorDialog : ContentDialog
             fields["periods"] = RangesJson(_includedRanges);
             fields["excludes_periods"] = RangesJson(_excludedRanges);
         }
+        // Hidden preferences are frontend-only. Omitting these columns keeps
+        // existing values untouched when the user edits another task field.
+        foreach (var (preferenceKey, _) in Store.TaskFieldOptions)
+        {
+            if (!_store.TaskFieldIsVisible(preferenceKey))
+                fields.Remove(preferenceKey == "reminder" ? "remind" : preferenceKey);
+        }
         return fields;
     }
 
@@ -287,14 +312,14 @@ public sealed class TaskEditorDialog : ContentDialog
     private void ConfigureRecurrenceControls()
     {
         var repeat = EffectiveTable.Contains("repeat", StringComparison.Ordinal);
-        _frequency.Visibility = repeat ? Visibility.Visible : Visibility.Collapsed;
-        _recurrenceExtras.Visibility = repeat ? Visibility.Visible : Visibility.Collapsed;
+        _frequency.Visibility = repeat && _store.TaskFieldIsVisible("frequency") ? Visibility.Visible : Visibility.Collapsed;
+        _recurrenceExtras.Visibility = repeat && (_store.TaskFieldIsVisible("periods") || _store.TaskFieldIsVisible("excludes_periods")) ? Visibility.Visible : Visibility.Collapsed;
         _isDone.Visibility = repeat ? Visibility.Collapsed : Visibility.Visible;
         if (repeat)
         {
             _hasDate.IsChecked = true;
             _hasDate.IsEnabled = false;
-            _datePicker.Visibility = Visibility.Visible;
+            _datePicker.Visibility = _store.TaskFieldIsVisible("remind_date") ? Visibility.Visible : Visibility.Collapsed;
             if (_row == null && SelectedStr(_frequency).Length == 0)
                 _frequency.SelectedIndex = Array.FindIndex(Freqs, item => item.Key == "weekly");
             if (_recurrenceExtras.Children.Count == 0) BuildPeriodEditors();
@@ -321,6 +346,9 @@ public sealed class TaskEditorDialog : ContentDialog
     private void AddRangeEditor(string title, List<(DatePicker Start, DatePicker End)> ranges)
     {
         var section = new StackPanel { Spacing = 7 };
+        section.Visibility = ReferenceEquals(ranges, _includedRanges)
+            ? (_store.TaskFieldIsVisible("periods") ? Visibility.Visible : Visibility.Collapsed)
+            : (_store.TaskFieldIsVisible("excludes_periods") ? Visibility.Visible : Visibility.Collapsed);
         section.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = UiKit.PrimaryText });
         var list = new StackPanel { Spacing = 6 };
         void Render()

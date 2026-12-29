@@ -303,6 +303,10 @@ public sealed class ApiClient
     public async Task<JsonObject> AiCategoriesAsync() =>
         J.Dict(await CallAsync("api/ai/categories", method: "GET"));
 
+    /// GET /api/ai/limits — account usage recorded by the AI gateway.
+    public async Task<JsonObject> AiLimitsAsync() =>
+        J.Dict(await CallAsync("api/ai/limits", method: "GET"));
+
     public async Task<List<JsonObject>> AiModelsAsync(string provider) =>
         J.Objects(J.Dict(await CallAsync($"api/settings/ai-models?provider={Uri.EscapeDataString(provider)}", method: "GET"))["models"]);
 
@@ -310,11 +314,12 @@ public sealed class ApiClient
 
     /// POST /api/ai/chat — {prompt, model, category, conversationId, ...}
     public async Task<AiReply> AiChatAsync(string prompt, string? model, string category, string? conversationId,
-        JsonObject? preferences = null, CancellationToken cancellationToken = default)
+        JsonObject? preferences = null, CancellationToken cancellationToken = default, string? conversationName = null)
     {
         var body = new JsonObject { ["prompt"] = prompt, ["category"] = category };
         if (!string.IsNullOrEmpty(model)) body["model"] = model;
         if (conversationId != null) body["conversationId"] = conversationId;
+        if (!string.IsNullOrWhiteSpace(conversationName)) body["conversationName"] = conversationName;
         if (preferences != null) body["preferences"] = preferences.DeepClone();
         var resp = J.Dict(await CallAsync("api/ai/chat", body: body, cancellationToken: cancellationToken));
         var result = J.Dict(resp["result"]);
