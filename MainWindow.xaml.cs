@@ -103,6 +103,12 @@ public sealed partial class MainWindow : Window
 
     private void SetParentNavigation()
     {
+        // ParentPage owns the only three destinations it exposes. Hide every
+        // student navigation item as well as the footer (account/settings),
+        // otherwise WinUI's LeftMinimal mode would still leave an icon rail.
+        foreach (var item in Nav.MenuItems.OfType<NavigationViewItem>()
+            .Concat(Nav.FooterMenuItems.OfType<NavigationViewItem>()))
+            item.Visibility = Visibility.Collapsed;
         Nav.IsPaneOpen = false;
         Nav.IsPaneToggleButtonVisible = false;
         Nav.PaneDisplayMode = NavigationViewPaneDisplayMode.LeftMinimal;
@@ -110,6 +116,9 @@ public sealed partial class MainWindow : Window
 
     private void SetStudentNavigation()
     {
+        foreach (var item in Nav.MenuItems.OfType<NavigationViewItem>()
+            .Concat(Nav.FooterMenuItems.OfType<NavigationViewItem>()))
+            item.Visibility = Visibility.Visible;
         Nav.IsPaneToggleButtonVisible = true;
         Nav.PaneDisplayMode = NavigationViewPaneDisplayMode.Left;
     }
