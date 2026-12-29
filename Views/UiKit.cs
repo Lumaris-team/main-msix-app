@@ -10,6 +10,8 @@ namespace Lumaris.Views;
 /// PillPicker, EmptyState) en style Fluent/WinUI.
 public static class UiKit
 {
+    public static bool CompactDensity { get; set; }
+    public static bool ReduceMotion { get; set; }
     public static Brush Accent => Res<SolidColorBrush>("AccentBrush");
     public static Brush AccentStrong => Res<SolidColorBrush>("AccentStrongBrush");
     public static Brush CardFill => new SolidColorBrush(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF));
@@ -31,7 +33,7 @@ public static class UiKit
             Background = CardFill,
             BorderBrush = CardBorder,
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(padding),
+            Padding = new Thickness(CompactDensity ? Math.Min(padding, 10) : padding),
             Child = new Grid(),
         };
     }

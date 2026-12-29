@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Lumaris.Services;
 using Lumaris.Views;
 
@@ -103,7 +104,9 @@ public sealed partial class MainWindow : Window
             ContentFrame.Navigate(typeof(LoginPage));
             return;
         }
-        ContentFrame.Navigate(type);
+        ContentFrame.Navigate(type, null, UiKit.ReduceMotion
+            ? new SuppressNavigationTransitionInfo()
+            : new EntranceNavigationTransitionInfo());
     }
 
     private void Nav_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)

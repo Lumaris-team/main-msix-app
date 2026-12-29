@@ -12,6 +12,14 @@ namespace Lumaris.Views;
 /// aperçu live via ThemeService, sauvegarde /api/settings/customization.
 public sealed class SettingsPage : LumarisPage
 {
+    private string _section = "appearance";
+    private string _activeSubpart = "background";
+    private bool _displayPrefsLoaded;
+    private bool _densityCompact;
+    private bool _reduceMotion;
+    private string _notesLayout = "list";
+    private string _notesSort = "gradeDate";
+    private string _homeworkGrouping = "day";
     private string _bgType = "gradient";
     private string _gradStyle = "linear";
     private string _orientation = "135deg";
@@ -28,21 +36,33 @@ public sealed class SettingsPage : LumarisPage
     private static readonly double[] FontSizes = { 14, 15, 16, 17, 18, 20, 22, 24, 26, 28 };
 
     private readonly StackPanel _root;
+    private readonly StackPanel _categoryNav;
+    private readonly ScrollViewer _contentScroller;
+    private readonly Dictionary<string, FrameworkElement> _subpartAnchors = new();
     private InfoBar? _error;
     private Button? _saveBtn;
+    private TextBlock? _displayPrefsStatus;
 
     public SettingsPage()
     {
-        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var shell = new Grid { RowSpacing = 10, Margin = new Thickness(16, 8, 16, 12) };
+        shell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        shell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        _categoryNav = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        _contentScroller = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         _root = new StackPanel { Padding = new Thickness(20, 12, 20, 12), Spacing = 14, MaxWidth = 720 };
-        scroll.Content = _root;
-        Content = scroll;
+        _contentScroller.Content = _root;
+        shell.Children.Add(_categoryNav);
+        Grid.SetRow(_contentScroller, 1);
+        shell.Children.Add(_contentScroller);
+        Content = shell;
 
         _root.Children.Add(new TextBlock { Text = "Réglages", FontSize = 28, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.PrimaryText });
 
         Loaded += async (_, _) =>
         {
             await LoadAsync();
+            await LoadDisplayPreferencesAsync();
             Rebuild();
         };
     }
@@ -50,7 +70,61 @@ public sealed class SettingsPage : LumarisPage
     private void Rebuild()
     {
         _root.Children.Clear();
-        _root.Children.Add(new TextBlock { Text = "Réglages", FontSize = 28, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.PrimaryText });
+        _categoryNav.Children.Clear();
+        _subpartAnchors.Clear();
+        foreach (var (key, label) in new[] { ("appearance", "Apparence"), ("interface", "Interface"), ("school", "École") })
+        {
+            var category = key;
+            var button = new Button
+            {
+                Content = label,
+                Padding = new Thickness(14, 7, 14, 7),
+                CornerRadius = new CornerRadius(14),
+                Background = _section == key ? UiKit.Accent : new SolidColorBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF)),
+                Foreground = _section == key ? new SolidColorBrush(Colors.White) : UiKit.PrimaryText,
+            };
+            button.Click += (_, _) =>
+            {
+                _section = category;
+                _activeSubpart = category == "appearance" ? "background" : category == "interface" ? "interface" : "notes";
+                _contentScroller.ChangeView(null, 0, null, true);
+                Rebuild();
+            };
+            _categoryNav.Children.Add(button);
+        }
+
+        var title = _section == "appearance" ? "Apparence" : _section == "interface" ? "Interface" : "École";
+        _root.Children.Add(new TextBlock { Text = title, FontSize = 28, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.PrimaryText });
+
+        var parts = _section == "appearance"
+            ? new[] { ("background", "Arrière-plan"), ("typography", "Typographie") }
+            : _section == "interface"
+                ? new[] { ("interface", "Interface"), ("accessibility", "Accessibilité") }
+                : new[] { ("notes", "Notes"), ("homework", "Devoirs") };
+        var subpartButton = new Button { Content = $"Sous-partie · {parts.FirstOrDefault(p => p.Item1 == _activeSubpart).Item2 ?? parts[0].Item2}" };
+        var subpartFlyout = new MenuFlyout();
+        foreach (var (id, label) in parts)
+        {
+            var partId = id;
+            var item = new MenuFlyoutItem { Text = label, Icon = partId == _activeSubpart ? new SymbolIcon(Symbol.Accept) : null };
+            item.Click += (_, _) =>
+            {
+                _activeSubpart = partId;
+                subpartButton.Content = $"Sous-partie · {label}";
+                foreach (var entry in subpartFlyout.Items.OfType<MenuFlyoutItem>())
+                    entry.Icon = entry.Text == label ? new SymbolIcon(Symbol.Accept) : null;
+                ScrollToSubpart(partId);
+            };
+            subpartFlyout.Items.Add(item);
+        }
+        subpartButton.Flyout = subpartFlyout;
+        _root.Children.Add(subpartButton);
+
+        if (_section != "appearance")
+        {
+            RebuildDisplayPreferences();
+            return;
+        }
 
         // ---- Arrière-plan ----
         var bgCard = UiKit.Card(16);
@@ -120,6 +194,7 @@ public sealed class SettingsPage : LumarisPage
         }
         UiKit.SetCardContent(bgCard, bg);
         _root.Children.Add(bgCard);
+        _subpartAnchors["background"] = bgCard;
 
         // ---- Typographie ----
         var typoCard = UiKit.Card(16);
@@ -149,6 +224,7 @@ public sealed class SettingsPage : LumarisPage
         typo.Children.Add(sizeCombo);
         UiKit.SetCardContent(typoCard, typo);
         _root.Children.Add(typoCard);
+        _subpartAnchors["typography"] = typoCard;
 
         // ---- Sauvegarde ----
         _saveBtn = new Button { Content = "Enregistrer les réglages", HorizontalAlignment = HorizontalAlignment.Left };
@@ -163,6 +239,160 @@ public sealed class SettingsPage : LumarisPage
     {
         Text = t, FontWeight = Microsoft.UI.Text.FontWeights.Bold, FontSize = 15, Foreground = UiKit.PrimaryText,
     };
+
+    private void RebuildDisplayPreferences()
+    {
+        var interfaceCard = UiKit.Card(16);
+        var interfaceContent = new StackPanel { Spacing = 12 };
+        interfaceContent.Children.Add(SectionTitle("Interface"));
+        var density = new ComboBox { Header = "Densité", Width = 260 };
+        density.Items.Add(new ComboBoxItem { Content = "Confortable", Tag = "comfortable" });
+        density.Items.Add(new ComboBoxItem { Content = "Compacte", Tag = "compact" });
+        density.SelectedIndex = _densityCompact ? 1 : 0;
+        density.SelectionChanged += async (_, _) =>
+        {
+            if (density.SelectedItem is ComboBoxItem { Tag: string value })
+            {
+                _densityCompact = value == "compact";
+                await SaveDisplayPreferencesAsync();
+            }
+        };
+        interfaceContent.Children.Add(density);
+        UiKit.SetCardContent(interfaceCard, interfaceContent);
+        _root.Children.Add(interfaceCard);
+        _subpartAnchors["interface"] = interfaceCard;
+
+        var accessibilityCard = UiKit.Card(16);
+        var accessibility = new StackPanel { Spacing = 12 };
+        accessibility.Children.Add(SectionTitle("Accessibilité"));
+        var reduceMotion = new ToggleSwitch { Header = "Réduire les animations", IsOn = _reduceMotion };
+        reduceMotion.Toggled += async (_, _) =>
+        {
+            _reduceMotion = reduceMotion.IsOn;
+            await SaveDisplayPreferencesAsync();
+        };
+        accessibility.Children.Add(reduceMotion);
+        UiKit.SetCardContent(accessibilityCard, accessibility);
+        _root.Children.Add(accessibilityCard);
+        _subpartAnchors["accessibility"] = accessibilityCard;
+
+        var notesCard = UiKit.Card(16);
+        var notes = new StackPanel { Spacing = 12 };
+        notes.Children.Add(SectionTitle("Notes"));
+        var notesLayout = new ComboBox { Header = "Présentation", Width = 280 };
+        notesLayout.Items.Add(new ComboBoxItem { Content = "Liste chronologique", Tag = "list" });
+        notesLayout.Items.Add(new ComboBoxItem { Content = "Tableau par matière", Tag = "table" });
+        notesLayout.SelectedIndex = _notesLayout == "table" ? 1 : 0;
+        notesLayout.SelectionChanged += async (_, _) =>
+        {
+            if (notesLayout.SelectedItem is ComboBoxItem { Tag: string value })
+            {
+                _notesLayout = value;
+                await SaveDisplayPreferencesAsync();
+            }
+        };
+        notes.Children.Add(notesLayout);
+        var notesSort = new ComboBox { Header = "Trier par", Width = 280 };
+        notesSort.Items.Add(new ComboBoxItem { Content = "Date de la note", Tag = "gradeDate" });
+        notesSort.Items.Add(new ComboBoxItem { Content = "Date d’ajout", Tag = "addedAt" });
+        notesSort.SelectedIndex = _notesSort == "addedAt" ? 1 : 0;
+        notesSort.SelectionChanged += async (_, _) =>
+        {
+            if (notesSort.SelectedItem is ComboBoxItem { Tag: string value })
+            {
+                _notesSort = value;
+                await SaveDisplayPreferencesAsync();
+            }
+        };
+        notes.Children.Add(notesSort);
+        UiKit.SetCardContent(notesCard, notes);
+        _root.Children.Add(notesCard);
+        _subpartAnchors["notes"] = notesCard;
+
+        var homeworkCard = UiKit.Card(16);
+        var homework = new StackPanel { Spacing = 12 };
+        homework.Children.Add(SectionTitle("Devoirs"));
+        var grouping = new ComboBox { Header = "Regrouper par défaut", Width = 280 };
+        grouping.Items.Add(new ComboBoxItem { Content = "Jour", Tag = "day" });
+        grouping.Items.Add(new ComboBoxItem { Content = "Matière", Tag = "subject" });
+        grouping.Items.Add(new ComboBoxItem { Content = "Type", Tag = "type" });
+        grouping.SelectedIndex = _homeworkGrouping == "subject" ? 1 : _homeworkGrouping == "type" ? 2 : 0;
+        grouping.SelectionChanged += async (_, _) =>
+        {
+            if (grouping.SelectedItem is ComboBoxItem { Tag: string value })
+            {
+                _homeworkGrouping = value;
+                await SaveDisplayPreferencesAsync();
+            }
+        };
+        homework.Children.Add(grouping);
+        UiKit.SetCardContent(homeworkCard, homework);
+        _root.Children.Add(homeworkCard);
+        _subpartAnchors["homework"] = homeworkCard;
+
+        var privacy = new TextBlock
+        {
+            Text = "Les préférences sont synchronisées entre le site et les appareils connectés.",
+            TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = UiKit.SecondaryText,
+        };
+        _root.Children.Add(privacy);
+        _displayPrefsStatus = new TextBlock
+        {
+            Text = _displayPrefsLoaded ? "" : "Préférences hors ligne : les changements ne sont pas synchronisés.",
+            FontSize = 12, Foreground = UiKit.SecondaryText,
+        };
+        _root.Children.Add(_displayPrefsStatus);
+    }
+
+    private void ScrollToSubpart(string partId)
+    {
+        if (_subpartAnchors.TryGetValue(partId, out var anchor)) anchor.StartBringIntoView();
+    }
+
+    private async Task LoadDisplayPreferencesAsync()
+    {
+        try
+        {
+            var prefs = await Api.WorkspacePrefsAsync();
+            if (prefs["app.settings.display"] is JsonObject entry && entry["value"] is JsonObject value)
+            {
+                _densityCompact = J.Str(value, "density") == "compact";
+                try { _reduceMotion = value["reduceMotion"]?.GetValue<bool>() ?? false; } catch { _reduceMotion = false; }
+                UiKit.CompactDensity = _densityCompact;
+                UiKit.ReduceMotion = _reduceMotion;
+                _notesLayout = J.Str(value, "notesLayout") == "subject" ? "table" : "list";
+                _notesSort = J.Str(value, "notesSort") == "addedAt" ? "addedAt" : "gradeDate";
+                var grouping = J.Str(value, "homeworkGrouping");
+                _homeworkGrouping = grouping is "subject" or "type" ? grouping : "day";
+            }
+            _displayPrefsLoaded = true;
+        }
+        catch { _displayPrefsLoaded = false; }
+    }
+
+    private async Task SaveDisplayPreferencesAsync()
+    {
+        if (!_displayPrefsLoaded) return;
+        UiKit.CompactDensity = _densityCompact;
+        UiKit.ReduceMotion = _reduceMotion;
+        try
+        {
+            var value = new JsonObject
+            {
+                ["density"] = _densityCompact ? "compact" : "comfortable",
+                ["reduceMotion"] = _reduceMotion,
+                ["notesLayout"] = _notesLayout == "table" ? "subject" : "list",
+                ["notesSort"] = _notesSort,
+                ["homeworkGrouping"] = _homeworkGrouping,
+            };
+            await Api.SaveWorkspacePrefAsync("app.settings.display", value);
+            if (_displayPrefsStatus != null) _displayPrefsStatus.Text = "Préférences synchronisées avec Lumaris.";
+        }
+        catch (Exception ex)
+        {
+            if (_displayPrefsStatus != null) _displayPrefsStatus.Text = $"Synchronisation impossible : {ex.Message}";
+        }
+    }
 
     private StackPanel ColorRow(string label, Color current, Action<Color> onChange)
     {

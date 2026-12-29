@@ -113,6 +113,19 @@ public sealed class ApiClient
         _ = await CallAsync("api/settings/customization",
             body: new JsonObject { ["settings"] = settings.DeepClone() });
 
+    public async Task<JsonObject> WorkspacePrefsAsync()
+    {
+        var resp = J.Dict(await CallAsync("api/settings/workspace", method: "GET"));
+        return J.Dict(resp["prefs"]);
+    }
+
+    public async Task SaveWorkspacePrefAsync(string setting, JsonNode value) =>
+        _ = await CallAsync("api/settings/workspace", body: new JsonObject
+        {
+            ["setting"] = setting,
+            ["value"] = value.DeepClone(),
+        });
+
     public async Task<List<JsonObject>> WebsitesAsync() =>
         J.Objects(J.Dict(await CallAsync("api/websites/", method: "GET"))["websites"]);
 
