@@ -10,7 +10,10 @@ namespace Lumaris.Services;
 /// (30 jours, rotatif à usage unique) renouvelé via /api/auth/exchange.
 public sealed class AuthManager
 {
-    public sealed record Session(string Username, string Jwt, string OneTimeToken, long JwtExpMs);
+    public sealed record Session(string Username, string Jwt, string OneTimeToken, long JwtExpMs, string Role = "student")
+    {
+        public bool IsParent => Role == "parent";
+    }
 
     private static readonly string StoreDir =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Lumaris");
@@ -92,6 +95,21 @@ public sealed class AuthManager
 
     private static long NowMs() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
+    private static string RoleFromJwt(string jwt)
+    {
+        try
+        {
+            var parts = jwt.Split('.');
+            if (parts.Length < 2) return "student";
+            var raw = parts[1].Replace('-', '+').Replace('_', '/');
+            raw += new string('=', (4 - raw.Length % 4) % 4);
+            var payload = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(raw));
+            var role = JsonNode.Parse(payload)?["role"]?.GetValue<string>();
+            return role == "parent" ? "parent" : "student";
+        }
+        catch { return "student"; }
+    }
+
     public sealed class AuthError : Exception
     {
         public static readonly AuthError BadCredentials = new("Identifiants incorrects");
@@ -122,7 +140,7 @@ public sealed class AuthManager
         var ott = J.Str(payload, "oneTimeToken");
         if (jwt.Length == 0 || ott.Length == 0) throw AuthError.BadCredentials;
 
-        var s = new Session(username, jwt, ott, JwtExpMs(jwt));
+        var s = new Session(username, jwt, ott, JwtExpMs(jwt), RoleFromJwt(jwt));
         _session = s; Save(s);
         SessionChanged?.Invoke(this, s);
         await ExchangeAsync(force: true); // JWT frais + one-time token rotatif
@@ -150,7 +168,7 @@ public sealed class AuthManager
             if (obj == null || !J.Bool(obj, "valid")) return false;
             var newJwt = J.Str(obj, "jwt"); var newOtt = J.Str(obj, "oneTimeToken");
             if (newJwt.Length == 0 || newOtt.Length == 0) return false;
-            var ns = new Session(s.Username, newJwt, newOtt, JwtExpMs(newJwt));
+            var ns = new Session(s.Username, newJwt, newOtt, JwtExpMs(newJwt), RoleFromJwt(newJwt));
             _session = ns; Save(ns);
             SessionChanged?.Invoke(this, ns);
             return true;

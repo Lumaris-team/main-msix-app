@@ -18,6 +18,7 @@ public sealed partial class MainWindow : Window
     private static readonly Dictionary<string, Type> Routes = new()
     {
         ["home"] = typeof(HomePage),
+        ["parent"] = typeof(ParentPage),
         ["tasks"] = typeof(TasksPage),
         ["subjects"] = typeof(SubjectsPage),
         ["timetable"] = typeof(TimetablePage),
@@ -52,7 +53,7 @@ public sealed partial class MainWindow : Window
         ThemeService.Changed += (_, _) => ApplyChrome();
         _auth.SessionChanged += (_, session) => DispatcherQueue.TryEnqueue(() =>
         {
-            if (session == null) ContentFrame.Navigate(typeof(LoginPage));
+            if (session == null) { SetStudentNavigation(); ContentFrame.Navigate(typeof(LoginPage)); }
             else if (ContentFrame.Content is LoginPage) ShowAuthGate();
         });
         ShowAuthGate();
@@ -79,13 +80,38 @@ public sealed partial class MainWindow : Window
     {
         if (_auth.IsAuthenticated)
         {
-            NavigateTo("home");
-            _ = Store.LoadAllAsync();
+            if (_auth.Session?.IsParent == true)
+            {
+                // Parent pages own their three read-only sections. Hide the
+                // student navigation pane (including account/settings).
+                SetParentNavigation();
+                NavigateTo("parent");
+            }
+            else
+            {
+                SetStudentNavigation();
+                NavigateTo("home");
+                _ = Store.LoadAllAsync();
+            }
         }
         else
         {
+            SetStudentNavigation();
             ContentFrame.Navigate(typeof(LoginPage));
         }
+    }
+
+    private void SetParentNavigation()
+    {
+        Nav.IsPaneOpen = false;
+        Nav.IsPaneToggleButtonVisible = false;
+        Nav.PaneDisplayMode = NavigationViewPaneDisplayMode.LeftMinimal;
+    }
+
+    private void SetStudentNavigation()
+    {
+        Nav.IsPaneToggleButtonVisible = true;
+        Nav.PaneDisplayMode = NavigationViewPaneDisplayMode.Left;
     }
 
     /// Appelé par LoginPage après une connexion réussie.
@@ -100,6 +126,11 @@ public sealed partial class MainWindow : Window
         var query = raw.Contains('?') ? raw[(raw.IndexOf('?') + 1)..] : "";
         var section = raw.Split('?')[0].Trim('/');
         if (section == "logout") { _auth.SignOut(); return; }
+        if (_auth.Session?.IsParent == true && section != "parent")
+        {
+            section = "parent";
+            query = "";
+        }
         if (section == "tasks_today") { section = "tasks"; query = "filter=0"; }
 
         if (section == "tasks" && query.Contains("new=1"))
