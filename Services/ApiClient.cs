@@ -375,17 +375,32 @@ public sealed class ApiClient
 
     // MARK: - Luma
 
-    public async Task<JsonObject> LumaTurnAsync(string text, string writePolicy = "confirm_written", string initiative = "balanced") =>
-        J.Dict(await CallAsync("api/luma/turn", body: new JsonObject { ["text"] = text, ["write_policy"] = writePolicy, ["initiative"] = initiative }));
+    public async Task<JsonObject> LumaTurnAsync(string text, string writePolicy = "confirm_written", string initiative = "balanced", string? conversationId = null, string? conversationName = "Luma")
+    {
+        var body = new JsonObject { ["text"] = text, ["write_policy"] = writePolicy, ["initiative"] = initiative };
+        if (!string.IsNullOrWhiteSpace(conversationId)) body["conversation_id"] = conversationId;
+        if (conversationName != null) body["conversation_name"] = conversationName;
+        return J.Dict(await CallAsync("api/luma/turn", body: body));
+    }
 
     public async Task<List<JsonObject>> LumaHistoryAsync() =>
         J.Objects(J.Dict(await CallAsync("api/luma/history", method: "GET"))["messages"]);
 
+    public async Task<List<JsonObject>> LumaConversationsAsync() =>
+        J.Objects(J.Dict(await CallAsync("api/luma/conversations", method: "GET"))["conversations"]);
+
+    public async Task<List<JsonObject>> LumaConversationAsync(string id) =>
+        J.Objects(J.Dict(await CallAsync($"api/luma/conversations/{Uri.EscapeDataString(id)}", method: "GET"))["messages"]);
+
     public async Task<JsonObject> LumaConfirmAsync(string id, bool confirm) =>
         J.Dict(await CallAsync("api/luma/confirm", body: new JsonObject { ["id"] = id, ["confirm"] = confirm }));
 
-    public async Task LumaResetAsync() =>
-        _ = await CallAsync("api/luma/reset", body: new JsonObject());
+    public async Task LumaResetAsync(string? conversationId = null)
+    {
+        var body = new JsonObject();
+        if (!string.IsNullOrWhiteSpace(conversationId)) body["conversation_id"] = conversationId;
+        _ = await CallAsync("api/luma/reset", body: body);
+    }
 
     public async Task<JsonObject> CreateQuizAsync(JsonObject payload) =>
         J.Dict(await CallAsync("api/quiz/create", body: (JsonObject)payload.DeepClone()));

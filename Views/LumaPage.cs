@@ -33,6 +33,8 @@ public sealed class LumaPage : LumarisPage
     private readonly Button _mute = new() { Content = "Voix : active" };
     private readonly Button _writePolicy = new() { Content = "Écriture" };
     private readonly Button _initiativeButton = new() { Content = "Initiative" };
+    private readonly Button _conversations = new() { Content = "Discussions" };
+    private readonly Button _lastMessage = new() { Content = "Dernier message" };
     private readonly ProgressRing _busyRing = new() { Width = 18, Height = 18, IsActive = true, Visibility = Visibility.Collapsed };
     private readonly Canvas _galaxy = new() { Width = 320, Height = 220, HorizontalAlignment = HorizontalAlignment.Center };
     private readonly List<Ellipse> _particles = new();
@@ -47,6 +49,9 @@ public sealed class LumaPage : LumarisPage
     private string _palette = "aurora";
     private string _writePolicyValue = "confirm_written";
     private string _initiative = "balanced";
+    private string? _conversationId;
+    private string _conversationName = "Luma";
+    private readonly List<JsonObject> _conversationsList = new();
     private bool _busy;
     private bool _isActive;
     private PendingAction? _pending;
@@ -64,6 +69,8 @@ public sealed class LumaPage : LumarisPage
 
         var head = new Grid { ColumnSpacing = 10 };
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -118,6 +125,10 @@ public sealed class LumaPage : LumarisPage
         Grid.SetColumn(_initiativeButton, 4); head.Children.Add(_initiativeButton);
         paletteButton.Flyout = paletteMenu;
         Grid.SetColumn(paletteButton, 5); head.Children.Add(paletteButton);
+        _conversations.Click += async (_, _) => await ShowConversationsAsync();
+        Grid.SetColumn(_conversations, 6); head.Children.Add(_conversations);
+        _lastMessage.Click += async (_, _) => await ShowLastMessageAsync();
+        Grid.SetColumn(_lastMessage, 7); head.Children.Add(_lastMessage);
         root.Children.Add(head);
 
         var body = new Grid { RowSpacing = 4 };
@@ -267,7 +278,16 @@ public sealed class LumaPage : LumarisPage
     {
         try
         {
-            var rows = await Api.LumaHistoryAsync();
+            var conversations = await Api.LumaConversationsAsync();
+            _conversationsList.Clear(); _conversationsList.AddRange(conversations.Take(10));
+            var latest = _conversationsList.FirstOrDefault();
+            List<JsonObject> rows;
+            if (latest != null && DateTimeOffset.TryParse(First(latest, "lastMessageAt", "lastPromptDate"), out var stamp) && DateTimeOffset.UtcNow - stamp >= TimeSpan.Zero && DateTimeOffset.UtcNow - stamp <= TimeSpan.FromHours(5))
+            {
+                _conversationId = First(latest, "id");
+                rows = await Api.LumaConversationAsync(_conversationId);
+            }
+            else rows = _conversationsList.Count == 0 ? await Api.LumaHistoryAsync() : new List<JsonObject>();
             try
             {
                 var preferences = await Api.WorkspacePrefsAsync();
@@ -292,6 +312,65 @@ public sealed class LumaPage : LumarisPage
             RebuildMessages();
         }
         catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; }
+    }
+
+    private async Task ShowConversationsAsync()
+    {
+        try
+        {
+            var fresh = await Api.LumaConversationsAsync();
+            _conversationsList.Clear(); _conversationsList.AddRange(fresh.Take(10));
+            var stack = new StackPanel { Spacing = 5, MaxWidth = 520 };
+            var newButton = new Button { Content = "＋ Nouvelle discussion", HorizontalAlignment = HorizontalAlignment.Stretch };
+            newButton.Click += (_, _) => { _conversationId = null; _conversationName = "Luma"; _history.Clear(); _pending = null; RebuildMessages(); };
+            stack.Children.Add(newButton);
+            foreach (var item in _conversationsList)
+            {
+                var id = First(item, "id");
+                var button = new Button { HorizontalContentAlignment = HorizontalAlignment.Stretch, Content = new StackPanel { Spacing = 2, Children = { new TextBlock { Text = First(item, "name") is { Length: > 0 } name ? name : "Luma", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold }, new TextBlock { Text = First(item, "lastMessageAt", "lastPromptDate"), FontSize = 11, Foreground = UiKit.SecondaryText } } } };
+                button.Click += async (_, _) => await OpenConversationAsync(id);
+                stack.Children.Add(button);
+            }
+            if (_conversationsList.Count == 0) stack.Children.Add(new TextBlock { Text = "Aucune discussion enregistrée.", Foreground = UiKit.SecondaryText });
+            var dialog = new ContentDialog { Title = "Discussions Luma", Content = new ScrollViewer { Content = stack, MaxHeight = 420 }, CloseButtonText = "Fermer", XamlRoot = XamlRoot };
+            await dialog.ShowAsync();
+        }
+        catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; }
+    }
+
+    private async Task OpenConversationAsync(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return;
+        try
+        {
+            var rows = await Api.LumaConversationAsync(id); _conversationId = id; _history.Clear();
+            foreach (var row in rows)
+            {
+                if (row["show"] is JsonValue show && show.TryGetValue<bool>(out var visible) && !visible) continue;
+                var role = J.Str(row, "role"); var text = First(row, "text", "content");
+                if ((role is "user" or "assistant") && text.Length > 0) _history.Add(new Message(role, text));
+            }
+            var last = _history.LastOrDefault(m => m.Role == "assistant"); if (last != null) ShowReply(last.Text, true);
+            RebuildMessages();
+        }
+        catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; }
+    }
+
+    private async Task ShowLastMessageAsync()
+    {
+        var last = _history.LastOrDefault(m => m.Role == "assistant");
+        if (last == null)
+        {
+            try
+            {
+                var latest = (await Api.LumaConversationsAsync()).Take(10).FirstOrDefault();
+                if (latest != null) await OpenConversationAsync(First(latest, "id"));
+                last = _history.LastOrDefault(m => m.Role == "assistant");
+            }
+            catch { }
+        }
+        if (last == null) { _error.IsOpen = true; _error.Message = "Aucun message de Luma n’est encore disponible."; return; }
+        ShowReply(last.Text, true); if (_voiceMode && !_muted) _ = SpeakAsync(last.Text);
     }
 
     private async Task ListenAsync()
@@ -359,7 +438,9 @@ public sealed class LumaPage : LumarisPage
         UpdateControls(); RebuildMessages();
         try
         {
-            var response = await Api.LumaTurnAsync(text, _writePolicyValue, _initiative);
+            var response = await Api.LumaTurnAsync(text, _writePolicyValue, _initiative, _conversationId, _conversationName);
+            if (response["conversation_id"] is JsonValue idValue && idValue.TryGetValue<string>(out var activeId)) _conversationId = activeId;
+            if (response["conversation_name"] is JsonValue nameValue && nameValue.TryGetValue<string>(out var activeName)) _conversationName = activeName;
             var answer = First(response, "text");
             if (answer.Length == 0) answer = "Je n’ai pas réussi à terminer cette demande.";
             foreach (var eventNode in J.AsArray(response["events"]))
@@ -414,7 +495,7 @@ public sealed class LumaPage : LumarisPage
                 ?? SpeechSynthesizer.AllVoices.FirstOrDefault(v => v.Language.StartsWith("fr", StringComparison.OrdinalIgnoreCase));
             if (voice != null) _synthesizer.Voice = voice;
             using var stream = await _synthesizer.SynthesizeTextToStreamAsync(text);
-            _player?.Dispose(); _player = new MediaPlayer();
+            _player?.Dispose(); _player = new MediaPlayer { AudioCategory = MediaPlayerAudioCategory.Speech };
             var completed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _speechCompleted = completed;
             _player.MediaEnded += (_, _) => completed.TrySetResult(true);
@@ -457,7 +538,7 @@ public sealed class LumaPage : LumarisPage
         if (_busy) return;
         var dialog = new ContentDialog { Title = "Effacer la conversation Luma ?", Content = "Cette opération efface l’historique enregistré pour Luma.", PrimaryButtonText = "Effacer", CloseButtonText = "Annuler", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-        try { await Api.LumaResetAsync(); _history.Clear(); _pending = null; _error.IsOpen = false; FadeReply(); RebuildMessages(); }
+        try { await Api.LumaResetAsync(_conversationId); _conversationId = null; _conversationName = "Luma"; _history.Clear(); _pending = null; _error.IsOpen = false; FadeReply(); RebuildMessages(); }
         catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; }
     }
 
