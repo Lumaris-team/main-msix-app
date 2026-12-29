@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Lumaris.Services;
+using Windows.System;
 
 namespace Lumaris.Views;
 
@@ -29,11 +30,37 @@ public sealed partial class LoginPage : Page
                 new TextBlock { Text = "Workspace, matières et révisions", FontSize = 14, Foreground = UiKit.SecondaryText, HorizontalAlignment = HorizontalAlignment.Center },
                 new Border { Height = 20 },
                 _user, _pass, _error, _btn, _ring,
+                CreateProCard(),
             },
         };
         _btn.Click += OnLogin;
         _pass.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) OnLogin(null, null); };
         Content = new Viewbox { Child = col, Stretch = Stretch.Uniform };
+    }
+
+    private static Button CreateProCard()
+    {
+        var card = new Button
+        {
+            Width = 320,
+            Padding = new Thickness(14),
+            Background = UiKit.CardFill,
+            BorderBrush = UiKit.CardBorder,
+            BorderThickness = new Thickness(1),
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = new StackPanel
+            {
+                Spacing = 5,
+                Children =
+                {
+                    new TextBlock { Text = "Lumaris Pro · 99 € / an", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.PrimaryText },
+                    new TextBlock { Text = "Luma à la voix · IA des chapitres · synthèse globale · ÉcoleDirecte", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = UiKit.SecondaryText },
+                    new TextBlock { Text = "14 jours offerts à la création · renouvellement manuel · découvrir ↗", FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = UiKit.SecondaryText },
+                },
+            },
+        };
+        card.Click += async (_, _) => await Launcher.LaunchUriAsync(new Uri("https://lumaris.fr.eu.org/pro"));
+        return card;
     }
 
     private async void OnLogin(object? s, RoutedEventArgs? e)
