@@ -30,12 +30,20 @@ public sealed partial class LoginPage : Page
                 new TextBlock { Text = "Workspace, matières et révisions", FontSize = 14, Foreground = UiKit.SecondaryText, HorizontalAlignment = HorizontalAlignment.Center },
                 new Border { Height = 20 },
                 _user, _pass, _error, _btn, _ring,
+                CreateQuizJoinButton(),
                 CreateProCard(),
             },
         };
         _btn.Click += OnLogin;
         _pass.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) OnLogin(null, null); };
         Content = new Viewbox { Child = col, Stretch = Stretch.Uniform };
+    }
+
+    private static Button CreateQuizJoinButton()
+    {
+        var button = new Button { Content = "Rejoindre un LumaQuiz sans compte", Width = 320, HorizontalAlignment = HorizontalAlignment.Center };
+        button.Click += (_, _) => ((MainWindow)App.MainWindowInstance!).NavigateTo("lumaquiz");
+        return button;
     }
 
     private static Button CreateProCard()

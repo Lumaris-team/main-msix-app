@@ -20,4 +20,7 @@ public static class Config
 
     public static string MainWorkerBase(string username) =>
         $"https://main-client-worker.{Enc(username)}-cloudflare-account.workers.dev";
+
+    public static string LumaQuizWorkerBase(string username) =>
+        $"https://lumaquiz-client-worker.{Enc(username)}-cloudflare-account.workers.dev";
 }

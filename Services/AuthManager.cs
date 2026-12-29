@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Windows.Security.Credentials;
 
 namespace Lumaris.Services;
 
@@ -17,6 +18,9 @@ public sealed class AuthManager
 
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
+    private static readonly PasswordVault Vault = new();
+    private const string VaultResource = "Lumaris.Session";
+    private readonly SemaphoreSlim _exchangeGate = new(1, 1);
 
     public event EventHandler<Session?>? SessionChanged;
 
@@ -34,27 +38,39 @@ public sealed class AuthManager
     {
         try
         {
+            var stored = FindCredentials().FirstOrDefault();
+            if (stored != null)
+            {
+                stored.RetrievePassword();
+                return JsonSerializer.Deserialize<Session>(stored.Password, JsonOpts);
+            }
+
+            // Migrate old plaintext sessions once, then remove the file.
             if (!File.Exists(StoreFile)) return null;
-            var node = JsonNode.Parse(File.ReadAllText(StoreFile)) as JsonObject;
-            if (node == null) return null;
-            var u = J.Str(node, "username"); var j = J.Str(node, "jwt");
-            var ott = J.Str(node, "oneTimeToken");
-            var exp = node["jwtExp"] is JsonValue v && v.TryGetValue<long>(out var l) ? l : 0L;
-            return u.Length == 0 || j.Length == 0 || ott.Length == 0 ? null
-                : new Session(u, j, ott, exp);
+            var legacy = JsonSerializer.Deserialize<Session>(File.ReadAllText(StoreFile), JsonOpts);
+            if (legacy == null || string.IsNullOrWhiteSpace(legacy.Jwt) || string.IsNullOrWhiteSpace(legacy.OneTimeToken))
+                return null;
+            Vault.Add(new PasswordCredential(VaultResource, legacy.Username, JsonSerializer.Serialize(legacy)));
+            File.Delete(StoreFile);
+            return legacy;
         }
         catch { return null; }
     }
 
+    private static PasswordCredential[] FindCredentials()
+    {
+        try { return Vault.FindAllByResource(VaultResource).ToArray(); }
+        catch { return Array.Empty<PasswordCredential>(); }
+    }
+
     private void Save(Session s)
     {
-        Directory.CreateDirectory(StoreDir);
-        var node = new JsonObject
+        foreach (var old in FindCredentials())
         {
-            ["username"] = s.Username, ["jwt"] = s.Jwt,
-            ["oneTimeToken"] = s.OneTimeToken, ["jwtExp"] = s.JwtExpMs,
-        };
-        File.WriteAllText(StoreFile, node.ToJsonString());
+            try { Vault.Remove(old); } catch { }
+        }
+        Vault.Add(new PasswordCredential(VaultResource, s.Username, JsonSerializer.Serialize(s)));
+        try { if (File.Exists(StoreFile)) File.Delete(StoreFile); } catch { }
     }
 
     public bool IsJwtValid(Session s) => s.Jwt.Length > 0 && s.JwtExpMs > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 30_000;
@@ -109,18 +125,21 @@ public sealed class AuthManager
         var s = new Session(username, jwt, ott, JwtExpMs(jwt));
         _session = s; Save(s);
         SessionChanged?.Invoke(this, s);
-        await ExchangeAsync(); // JWT frais + one-time token rotatif
+        await ExchangeAsync(force: true); // JWT frais + one-time token rotatif
     }
 
     // MARK: - Exchange / renouvellement
 
     /// POST /api/auth/exchange {username, oneTimeToken} → JWT frais.
-    public async Task<bool> ExchangeAsync()
+    public async Task<bool> ExchangeAsync(string? rejectedJwt = null, bool force = false)
     {
-        var s = _session;
-        if (s == null) return false;
+        await _exchangeGate.WaitAsync();
         try
         {
+            var s = _session;
+            if (s == null) return false;
+            // Another request may already have rotated the one-time token.
+            if (!force && rejectedJwt != null && s.Jwt != rejectedJwt && IsJwtValid(s)) return true;
             var url = $"{Config.MainWorkerBase(s.Username)}/api/auth/exchange";
             var resp = await Http.PostAsJsonAsync(url, new JsonObject
             {
@@ -137,11 +156,18 @@ public sealed class AuthManager
             return true;
         }
         catch { return false; }
+        finally { _exchangeGate.Release(); }
     }
 
     public void SignOut()
     {
         _session = null;
+        try
+        {
+            foreach (var credential in FindCredentials())
+                Vault.Remove(credential);
+        }
+        catch { }
         try { if (File.Exists(StoreFile)) File.Delete(StoreFile); } catch { }
         SessionChanged?.Invoke(this, null);
     }

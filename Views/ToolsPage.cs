@@ -7,9 +7,7 @@ using Lumaris.Services;
 
 namespace Lumaris.Views;
 
-/// Outils — miroir de ToolsView.swift : calculatrice (clavier + historique
-/// synchronisé /api/tools/calcul-history) et convertisseur
-/// (/api/tools/convert).
+/// Outils : calculatrice, convertisseur et traduction IA configurée pour le compte.
 public sealed class ToolsPage : LumarisPage
 {
     private int _section;
@@ -35,6 +33,7 @@ public sealed class ToolsPage : LumarisPage
         root.Children.Add(_host);
 
         Rebuild();
+        Loaded += async (_, _) => await LoadTranslationPreferencesAsync();
     }
 
     private readonly StackPanel _pickerHost;
@@ -44,7 +43,7 @@ public sealed class ToolsPage : LumarisPage
     {
         if (_pickerHost == null) return;
         _pickerHost.Children.Clear();
-        _pickerHost.Children.Add(UiKit.PillPicker(new[] { "Calculatrice", "Convertisseur" }, _section, i =>
+        _pickerHost.Children.Add(UiKit.PillPicker(new[] { "Calculatrice", "Convertisseur", "Traducteur" }, _section, i =>
         {
             _section = i;
             RebuildPicker();
@@ -55,24 +54,56 @@ public sealed class ToolsPage : LumarisPage
     private void Rebuild()
     {
         _host.Children.Clear();
-        if (_section == 0) BuildCalculator(); else BuildConverter();
+        if (_section == 0) BuildCalculator(); else if (_section == 1) BuildConverter(); else BuildTranslator();
     }
 
     // MARK: - Calculatrice
 
     private string _expr = "";
     private readonly List<JsonObject> _history = new();
-    private readonly TextBlock _display;
-    private readonly TextBlock _lastResult;
+    private TextBox _display = new() { Text = "0" };
+    private TextBlock _lastResult = new();
+    private bool _updatingExpression;
+    private TextBox? _converterValueInput;
+    private InfoBar? _converterError;
+    private TextBlock? _converterResultText;
+    private string? _convertError;
+    private string _translationSource = "fr";
+    private string _translationTarget = "en";
+    private string _translationText = "";
+    private string? _translationResult;
+    private string? _translationError;
+    private bool _translating;
+    private bool _preserveTechnical = true;
+    private TextBox? _translationInput;
+    private Button? _translationCopy;
+
+    private static readonly (string Key, string Label)[] Languages =
+    {
+        ("fr", "Français"), ("en", "Anglais"), ("es", "Espagnol"),
+        ("de", "Allemand"), ("it", "Italien"), ("pt", "Portugais"), ("nl", "Néerlandais"),
+        ("pl", "Polonais"), ("sv", "Suédois"), ("da", "Danois"), ("no", "Norvégien"),
+        ("fi", "Finnois"), ("tr", "Turc"), ("ru", "Russe"), ("uk", "Ukrainien"),
+        ("ar", "Arabe"), ("he", "Hébreu"), ("zh", "Chinois simplifié"), ("ja", "Japonais"),
+        ("ko", "Coréen"), ("vi", "Vietnamien"), ("th", "Thaï"), ("la", "Latin"),
+    };
 
     private void BuildCalculator()
     {
         _expr = "";
-        _display = new TextBlock
+        _display = new TextBox
         {
-            Text = "0", FontSize = 40, FontWeight = Microsoft.UI.Text.FontWeights.Light,
-            Foreground = UiKit.PrimaryText, TextAlignment = TextAlignment.Right,
-            TextTrimming = TextTrimming.CharacterEllipsis,
+            Text = "0", FontSize = 30, HorizontalContentAlignment = HorizontalAlignment.Right,
+            Foreground = UiKit.PrimaryText, PlaceholderText = "Expression…",
+        };
+        _display.TextChanged += (_, _) =>
+        {
+            if (_updatingExpression) return;
+            _expr = _display.Text;
+        };
+        _display.KeyDown += (_, e) =>
+        {
+            if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = true; Evaluate(); }
         };
         _lastResult = new TextBlock { FontSize = 12, Foreground = UiKit.SecondaryText, TextAlignment = TextAlignment.Right, TextTrimming = TextTrimming.CharacterEllipsis };
 
@@ -126,7 +157,14 @@ public sealed class ToolsPage : LumarisPage
 
     private void UpdateDisplay()
     {
-        _display.Text = _expr.Length == 0 ? "0" : _expr;
+        var value = _expr.Length == 0 ? "0" : _expr;
+        if (_display.Text != value)
+        {
+            _updatingExpression = true;
+            _display.Text = value;
+            _display.SelectionStart = _display.Text.Length;
+            _updatingExpression = false;
+        }
         if (_history.Count > 0)
             _lastResult.Text = $"= {J.Str(_history[0], "result")}  •  {J.Str(_history[0], "calculation")}";
         else _lastResult.Text = "";
@@ -224,6 +262,89 @@ public sealed class ToolsPage : LumarisPage
         ["currency"] = new[] { ("EUR","€"),("USD","$"),("GBP","£"),("CHF","CHF"),("JPY","¥"),("CAD","CA$"),("AUD","A$"),("CNY","¥ CN"),("INR","₹"),("BRL","R$"),("MXN","MX$"),("TRY","₺") },
     };
 
+    private void BuildTranslator()
+    {
+        var card = UiKit.Card(16);
+        var content = new StackPanel { Spacing = 12 };
+        content.Children.Add(new TextBlock { Text = "Traducteur", FontSize = 19, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.PrimaryText });
+        content.Children.Add(new TextBlock { Text = "Windows utilise le modèle Gemini configuré dans Réglages → IA. Le mode de traduction locale du navigateur n’est pas disponible dans cette app. Le texte n’est transmis que lorsque tu lances la traduction.", FontSize = 12, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap });
+        _translationInput = new TextBox { Header = "Texte source", Text = _translationText, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 150, MaxLength = 30000 };
+        _translationInput.TextChanged += (_, _) =>
+        {
+            _translationText = _translationInput.Text; _translationResult = null;
+            if (_translationCopy != null) _translationCopy.IsEnabled = false;
+        };
+        content.Children.Add(_translationInput);
+        var choices = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        choices.Children.Add(LanguagePicker("Depuis", _translationSource, value => _translationSource = value));
+        choices.Children.Add(LanguagePicker("Vers", _translationTarget, value => _translationTarget = value));
+        var swap = new Button { Content = "⇄", VerticalAlignment = VerticalAlignment.Bottom };
+        swap.Click += (_, _) => { (_translationSource, _translationTarget) = (_translationTarget, _translationSource); BuildTranslator(); };
+        choices.Children.Add(swap); content.Children.Add(choices);
+        var technical = new CheckBox { Content = "Préserver les termes techniques", IsChecked = _preserveTechnical };
+        technical.Toggled += (_, _) => _preserveTechnical = technical.IsChecked == true;
+        content.Children.Add(technical);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var translate = new Button { Content = _translating ? "Traduction en cours…" : "Traduire", IsEnabled = !_translating };
+        translate.Click += async (_, _) => await TranslateTextAsync();
+        var copy = new Button { Content = "Copier", IsEnabled = !string.IsNullOrEmpty(_translationResult) };
+        _translationCopy = copy;
+        copy.Click += (_, _) => CopyTranslation();
+        var clear = new Button { Content = "Effacer" };
+        clear.Click += (_, _) => { _translationText = ""; _translationResult = null; _translationError = null; BuildTranslator(); };
+        actions.Children.Add(translate); actions.Children.Add(copy); actions.Children.Add(clear); content.Children.Add(actions);
+        if (!string.IsNullOrEmpty(_translationError)) content.Children.Add(UiKit.ErrorBar(_translationError));
+        if (!string.IsNullOrEmpty(_translationResult))
+            content.Children.Add(new TextBox { Header = "Traduction", Text = _translationResult, IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 130 });
+        UiKit.SetCardContent(card, content); _host.Children.Add(card);
+    }
+
+    private ComboBox LanguagePicker(string header, string current, Action<string> changed)
+    {
+        var picker = new ComboBox { Header = header, MinWidth = 210 };
+        foreach (var (key, label) in Languages) picker.Items.Add(new ComboBoxItem { Content = label, Tag = key });
+        picker.SelectedIndex = Math.Max(0, Array.FindIndex(Languages, item => item.Key == current));
+        picker.SelectionChanged += (_, _) => { if (picker.SelectedItem is ComboBoxItem { Tag: string value }) changed(value); };
+        return picker;
+    }
+
+    private async Task TranslateTextAsync()
+    {
+        var text = _translationText.Trim();
+        if (text.Length == 0 || _translating) return;
+        if (_translationSource == _translationTarget) { _translationError = "Choisis deux langues différentes."; Rebuild(); return; }
+        _translating = true; _translationError = null; _translationResult = null; Rebuild();
+        try
+        {
+            _translationResult = await Api.TranslateAsync(text, _translationSource, _translationTarget, _preserveTechnical);
+            if (string.IsNullOrWhiteSpace(_translationResult)) throw new InvalidOperationException("La traduction reçue est vide.");
+        }
+        catch (Exception ex) { _translationError = ex.Message; }
+        finally { _translating = false; Rebuild(); }
+    }
+
+    private async Task LoadTranslationPreferencesAsync()
+    {
+        try
+        {
+            var prefs = await Api.WorkspacePrefsAsync();
+            if (prefs["translation.config"] is JsonObject entry && entry["value"] is JsonObject value)
+            {
+                var target = J.Str(value, "target");
+                if (Languages.Any(x => x.Key == target)) _translationTarget = target;
+            }
+            if (_section == 2) Rebuild();
+        }
+        catch { }
+    }
+
+    private void CopyTranslation()
+    {
+        if (string.IsNullOrEmpty(_translationResult)) return;
+        var data = new Windows.ApplicationModel.DataTransfer.DataPackage(); data.SetText(_translationResult);
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data); Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+    }
+
     private void BuildConverter()
     {
         // Type
@@ -259,7 +380,14 @@ public sealed class ToolsPage : LumarisPage
         // Valeur + unités
         var valCard = UiKit.Card(14);
         var vp = new StackPanel { Spacing = 10 };
-        vp.Children.Add(new TextBox { Header = "Valeur", Text = _valueText, Width = 200 });
+        _converterValueInput = new TextBox { Header = "Valeur", Text = _valueText, Width = 200 };
+        _converterValueInput.TextChanged += (_, _) =>
+        {
+            _valueText = _converterValueInput.Text; _result = null; _convertError = null;
+            if (_converterResultText != null) _converterResultText.Text = "";
+            if (_converterError != null) _converterError.IsOpen = false;
+        };
+        vp.Children.Add(_converterValueInput);
 
         var unitsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         var fromCombo = UnitCombo(_from, v => { _from = v; _result = null; });
@@ -278,7 +406,10 @@ public sealed class ToolsPage : LumarisPage
             Text = _result == null ? "" : $"= {_result}",
             FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.Accent,
         };
+        _converterResultText = resultText;
         vp.Children.Add(resultText);
+        _converterError = UiKit.ErrorBar(_convertError);
+        vp.Children.Add(_converterError);
         UiKit.SetCardContent(valCard, vp);
         _host.Children.Add(valCard);
     }
@@ -304,10 +435,17 @@ public sealed class ToolsPage : LumarisPage
     {
         var raw = _valueText.Replace(',', '.');
         if (!double.TryParse(raw, System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out var value)) return;
+                System.Globalization.CultureInfo.InvariantCulture, out var value))
+        {
+            _convertError = "Saisis un nombre valide.";
+            if (_converterError != null) { _converterError.IsOpen = true; _converterError.Message = _convertError; }
+            return;
+        }
         _converting = true;
+        _convertError = null;
+        if (_converterError != null) _converterError.IsOpen = false;
         try { _result = await Api.ConvertAsync(_ctype, value, _from, _to); }
-        catch { _result = null; }
+        catch (Exception ex) { _result = null; _convertError = ex.Message; if (_converterError != null) { _converterError.IsOpen = true; _converterError.Message = ex.Message; } }
         _converting = false;
         Rebuild();
     }

@@ -29,12 +29,8 @@ public partial class App : Application
         if (arg.StartsWith("lumaris://"))
             PendingRoute = arg["lumaris://".Length..].Trim('/');
 
-        _window = new MainWindow();
-        MainWindowInstance = (MainWindow)_window;
-        _window.Activate();
-        if (PendingRoute != null)
-            MainWindowInstance.NavigateTo(PendingRoute);
-        SetupJumpList();
+        EnsureMainWindow();
+        if (PendingRoute != null) MainWindowInstance!.NavigateTo(PendingRoute);
     }
 
     /// Activation via le protocole lumaris://<route> (MSIX protocol extension)
@@ -43,12 +39,24 @@ public partial class App : Application
     {
         if (args.Kind == ActivationKind.Protocol)
         {
-            var uri = (args as ProtocolActivatedEventArgs)?.Uri?.AbsoluteUri ?? "";
-            var route = uri.Replace("lumaris://", "").Trim('/');
-            PendingRoute = string.IsNullOrEmpty(route) ? null : route;
-            MainWindowInstance?.NavigateTo(PendingRoute);
-            MainWindowInstance?.Activate();
+            var uri = (args as ProtocolActivatedEventArgs)?.Uri;
+            // In lumaris://tasks?new=1, "tasks" is the URI host, not its path.
+            var route = uri == null ? "" : uri.Host + uri.AbsolutePath + uri.Query;
+            PendingRoute = string.IsNullOrWhiteSpace(route) ? null : route.Trim('/');
+            EnsureMainWindow();
+            MainWindowInstance!.NavigateTo(PendingRoute);
         }
+    }
+
+    private void EnsureMainWindow()
+    {
+        if (_window == null)
+        {
+            _window = new MainWindow();
+            MainWindowInstance = (MainWindow)_window;
+            SetupJumpList();
+        }
+        _window.Activate();
     }
 
     /// Jump list de la barre des tâches / menu contextuel de l'icône —

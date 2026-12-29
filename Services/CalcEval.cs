@@ -10,7 +10,7 @@ public static class CalcEval
     {
         result = 0;
         var s = expr
-            .Replace("×", "*").Replace("÷", "/").Replace("−", "-")
+            .Replace(",", ".").Replace("×", "*").Replace("÷", "/").Replace("−", "-")
             .Replace("π", "3.141592653589793");
         // √(x) → sqrt(x) : on gère √ comme fonction préfixe.
         var p = new Parser(s);
@@ -54,7 +54,15 @@ public static class CalcEval
                 SkipWs();
                 if (Match('*')) v *= ParseFactor();
                 else if (Match('/')) v /= ParseFactor();
-                else if (Match('%')) v %= ParseFactor();
+                else if (Match('%'))
+                {
+                    // A trailing % is the familiar calculator percentage
+                    // operator (50% = 0.5). Keep infix modulo available when
+                    // another value follows (50%7 = 1).
+                    SkipWs();
+                    if (AtEnd || _s[_i] is '+' or '-' or '*' or '/' or ')') v /= 100;
+                    else v %= ParseFactor();
+                }
                 else return v;
             }
         }

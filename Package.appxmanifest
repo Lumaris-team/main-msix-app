@@ -25,6 +25,11 @@
     <Resource Language="fr-FR" />
   </Resources>
 
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <DeviceCapability Name="microphone" />
+  </Capabilities>
+
   <Applications>
     <Application Id="Lumaris" Executable="$targetnametoken$\Lumaris.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements

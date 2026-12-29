@@ -57,7 +57,7 @@ public sealed class ApiClient
         var (code, text) = await SendAsync(token);
         if (code == 401)
         {
-            if (!await _auth.ExchangeAsync()) throw APIError.NotAuthenticated;
+            if (!await _auth.ExchangeAsync(token)) throw APIError.NotAuthenticated;
             token = _auth.Session?.Jwt ?? token;
             (code, text) = await SendAsync(token);
         }
@@ -85,12 +85,43 @@ public sealed class ApiClient
     public async Task<JsonObject> SubjectsAsync(string action, JsonObject? payload = null) =>
         J.Dict(await CallAsync($"api/subjects/{action}", body: payload));
 
+    public async Task<List<JsonObject>> SubjectGraphsAsync(int subjectId)
+    {
+        var result = await SubjectsAsync("graphs/list", new JsonObject { ["subject_id"] = subjectId });
+        return J.Objects(result["graphs"]);
+    }
+
+    public async Task<JsonObject> SubjectGraphSaveAsync(int subjectId, string? id, string? revision, JsonObject document)
+    {
+        var payload = new JsonObject { ["subject_id"] = subjectId, ["document"] = document.DeepClone() };
+        if (!string.IsNullOrEmpty(id)) payload["id"] = id;
+        if (!string.IsNullOrEmpty(revision)) payload["revision"] = revision;
+        return await SubjectsAsync("graphs/save", payload);
+    }
+
+    public async Task<JsonObject> SubjectGraphDeleteAsync(int subjectId, string id, string revision) =>
+        await SubjectsAsync("graphs/delete", new JsonObject { ["subject_id"] = subjectId, ["id"] = id, ["revision"] = revision });
+
     /// GET /api/ed/<sub> — lecture des miroirs ED filtrés, alimentés depuis l'appareil.
     public async Task<JsonObject> EdGetAsync(string subpath, Dictionary<string, string>? headers = null) =>
         J.Dict(await CallAsync($"api/ed/{subpath}", method: "GET", extraHeaders: headers));
 
     public async Task<JsonObject> EdPostAsync(string subpath, JsonObject payload) =>
         J.Dict(await CallAsync($"api/ed/{subpath}", body: payload));
+
+    /// Écrit une note Lumaris uniquement dans le miroir D1.
+    public async Task<JsonObject> EdMarkSaveAsync(string action, JsonObject fields, int markId = 0)
+    {
+        var body = (JsonObject)fields.DeepClone();
+        body["action"] = action;
+        if (markId > 0) body["mark_id"] = markId;
+        return await EdPostAsync("marks", body);
+    }
+
+    /// Windows ne se connecte pas à ÉcoleDirecte directement : l'état choisi
+    /// est mis en file et sera envoyé lors de la prochaine synchronisation iPhone.
+    public async Task QueueEdHomeworkDoneAsync(string id, bool done) =>
+        _ = await EdPostAsync("homeworks/queue-done", new JsonObject { ["id"] = id, ["done"] = done });
 
     /// POST /api/learning/<action> — chapitres, flashcards, sessions learn.
     public async Task<JsonObject> LearningAsync(string action, JsonObject? payload = null) =>
@@ -125,6 +156,45 @@ public sealed class ApiClient
             ["setting"] = setting,
             ["value"] = value.DeepClone(),
         });
+
+    public async Task<JsonObject> ServerDiagnosticsAsync() =>
+        J.Dict(await CallAsync("api/settings/server/diagnostics", method: "GET"));
+
+    public async Task<JsonObject> ServerActionAsync(string action) =>
+        J.Dict(await CallAsync("api/settings/server/action", body: new JsonObject { ["action"] = action }));
+
+    public async Task<JsonObject> SettingsStatsAsync() =>
+        J.Dict(await CallAsync("api/settings/stats", method: "GET"));
+
+    public async Task<JsonObject> AccountAsync() =>
+        J.Dict(await CallAsync("api/settings/account", method: "GET"));
+
+    public async Task<JsonObject> SaveAccountProfileAsync(string firstName, string lastName) =>
+        J.Dict(await CallAsync("api/settings/account/profile", method: "PUT", body: new JsonObject
+        {
+            ["first_name"] = firstName, ["last_name"] = lastName,
+        }));
+
+    public async Task<JsonObject> AccountNotificationAsync(string action, string? id = null, bool all = false)
+    {
+        var body = new JsonObject();
+        if (id != null) body["id"] = id;
+        if (all) body["all"] = true;
+        return J.Dict(await CallAsync("api/settings/account/notifications" + (action == "read" ? "/read" : ""),
+            method: action == "delete" ? "DELETE" : "POST", body: body));
+    }
+
+    public async Task<JsonObject> AccountLoginsAsync(string? cursor = null, int limit = 20) =>
+        J.Dict(await CallAsync("api/settings/account/logins", body: new JsonObject
+        {
+            ["cursor"] = cursor, ["limit"] = Math.Clamp(limit, 1, 50),
+        }));
+
+    public async Task<JsonObject> ChangeAccountPasswordAsync(string current, string next) =>
+        J.Dict(await CallAsync("api/settings/account/password", body: new JsonObject
+        {
+            ["current"] = current, ["next"] = next,
+        }));
 
     public async Task<List<JsonObject>> WebsitesAsync() =>
         J.Objects(J.Dict(await CallAsync("api/websites/", method: "GET"))["websites"]);
@@ -187,26 +257,82 @@ public sealed class ApiClient
         _ = await CallAsync("api/files/rename",
             body: new JsonObject { ["oldPath"] = oldPath, ["newName"] = newName });
 
+    public async Task FileCreateFolderAsync(string relativePath) =>
+        _ = await CallAsync("api/files/folder", body: new JsonObject { ["relativePath"] = relativePath });
+
+    /// Upload MEGA en flux brut pour éviter de charger le fichier entier en mémoire.
+    public async Task FileUploadAsync(string localPath, string relativePath, CancellationToken cancellationToken = default)
+    {
+        var info = new FileInfo(localPath);
+        var session = _auth.Session ?? throw APIError.NotAuthenticated;
+        var target = Config.MainWorkerBase(session.Username).TrimEnd('/') + "/api/files/upload-stream?path=" + Uri.EscapeDataString(relativePath);
+
+        async Task<(int Code, string Text)> SendAsync(string jwt)
+        {
+            await using var stream = File.OpenRead(localPath);
+            using var request = new HttpRequestMessage(HttpMethod.Post, target);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
+            request.Headers.Accept.ParseAdd("application/json");
+            request.Headers.TryAddWithoutValidation("X-File-Size", info.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            request.Content = new StreamContent(stream);
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+            request.Content.Headers.ContentLength = info.Length;
+            using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            return ((int)response.StatusCode, await response.Content.ReadAsStringAsync(cancellationToken));
+        }
+
+        var jwt = session.Jwt;
+        var (code, text) = await SendAsync(jwt);
+        if (code == 401)
+        {
+            if (!await _auth.ExchangeAsync(jwt)) throw APIError.NotAuthenticated;
+            jwt = _auth.Session?.Jwt ?? throw APIError.NotAuthenticated;
+            (code, text) = await SendAsync(jwt);
+        }
+        JsonNode? parsed;
+        try { parsed = JsonNode.Parse(text); } catch { parsed = null; }
+        if (code >= 400) throw APIError.Http(code, J.Str(parsed, "error"));
+        var root = parsed as JsonObject ?? throw APIError.BadResponse;
+        if (root["resp"] is JsonObject inner && J.Str(inner, "error") is { Length: > 0 } error)
+            throw APIError.Worker(error);
+    }
+
     // MARK: - IA (via /api/ai/*)
 
     /// GET /api/ai/categories → {availableModels, categorizedModels}
     public async Task<JsonObject> AiCategoriesAsync() =>
         J.Dict(await CallAsync("api/ai/categories", method: "GET"));
 
+    public async Task<List<JsonObject>> AiModelsAsync(string provider) =>
+        J.Objects(J.Dict(await CallAsync($"api/settings/ai-models?provider={Uri.EscapeDataString(provider)}", method: "GET"))["models"]);
+
     public sealed record AiReply(string Text, string? ConversationId);
 
     /// POST /api/ai/chat — {prompt, model, category, conversationId, ...}
     public async Task<AiReply> AiChatAsync(string prompt, string? model, string category, string? conversationId,
-        CancellationToken cancellationToken = default)
+        JsonObject? preferences = null, CancellationToken cancellationToken = default)
     {
         var body = new JsonObject { ["prompt"] = prompt, ["category"] = category };
         if (!string.IsNullOrEmpty(model)) body["model"] = model;
         if (conversationId != null) body["conversationId"] = conversationId;
+        if (preferences != null) body["preferences"] = preferences.DeepClone();
         var resp = J.Dict(await CallAsync("api/ai/chat", body: body, cancellationToken: cancellationToken));
         var result = J.Dict(resp["result"]);
         var text = J.Str(result, "response");
         var convId = J.OptStr(resp, "conversationId") ?? J.OptStr(result, "conversationId");
         return new AiReply(text, convId);
+    }
+
+    public async Task<string> TranslateAsync(string text, string source, string target, bool preserveTechnical = true)
+    {
+        var response = J.Dict(await CallAsync("api/ai/translate", body: new JsonObject
+        {
+            ["text"] = text, ["source"] = source, ["target"] = target,
+            ["preserveTechnical"] = preserveTechnical,
+        }));
+        foreach (var key in new[] { "translation", "response", "content" })
+            if (J.OptStr(response, key) is { Length: > 0 } value) return value;
+        return J.Str(J.Dict(response["result"]), "translation");
     }
 
     /// GET /api/ai/conversations — historique des chats (paginé).
@@ -241,6 +367,23 @@ public sealed class ApiClient
         var body = new JsonObject { ["role"] = role, ["content"] = content };
         _ = await CallAsync($"api/ai/conversations/{id}/truncate", body: body);
     }
+
+    // MARK: - Luma
+
+    public async Task<JsonObject> LumaTurnAsync(string text) =>
+        J.Dict(await CallAsync("api/luma/turn", body: new JsonObject { ["text"] = text }));
+
+    public async Task<List<JsonObject>> LumaHistoryAsync() =>
+        J.Objects(J.Dict(await CallAsync("api/luma/history", method: "GET"))["messages"]);
+
+    public async Task<JsonObject> LumaConfirmAsync(string id, bool confirm) =>
+        J.Dict(await CallAsync("api/luma/confirm", body: new JsonObject { ["id"] = id, ["confirm"] = confirm }));
+
+    public async Task LumaResetAsync() =>
+        _ = await CallAsync("api/luma/reset", body: new JsonObject());
+
+    public async Task<JsonObject> CreateQuizAsync(JsonObject payload) =>
+        J.Dict(await CallAsync("api/quiz/create", body: (JsonObject)payload.DeepClone()));
 
     // MARK: - Outils
 

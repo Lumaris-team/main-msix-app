@@ -10,6 +10,7 @@ public sealed class Store
         { "tasks", "repeat_tasks", "events", "repeat_events", "trash_tasks", "trash_events" };
 
     private readonly ApiClient _api;
+    private readonly SemaphoreSlim _loadGate = new(1, 1);
     private readonly string _mirrorDir;
     public Store(ApiClient api)
     {
@@ -34,7 +35,9 @@ public sealed class Store
     /// depuis l'API en arrière-plan — comme l'app Swift.
     public async Task LoadAllAsync()
     {
-        if (IsLoading) return;
+        // A mutation may finish while the initial parallel load is still
+        // running. Queue the follow-up refresh instead of silently dropping it.
+        await _loadGate.WaitAsync();
         IsLoading = true; LastError = null; Emit();
         try
         {
@@ -52,6 +55,7 @@ public sealed class Store
                 try { return await _api.CustomizationAsync(); } catch { return new JsonObject(); }
             });
 
+            await Task.WhenAll(tasksResp, subjectsResp, metaResp);
             var t = await tasksResp; var s = await subjectsResp; var m = await metaResp;
             var settings = await settingsTask;
 
@@ -73,7 +77,7 @@ public sealed class Store
         {
             LastError = e.Message;
         }
-        finally { IsLoading = false; Emit(); }
+        finally { IsLoading = false; Emit(); _loadGate.Release(); }
     }
 
     private void HydrateFromMirror()

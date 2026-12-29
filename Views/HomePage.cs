@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
 using Lumaris.Services;
 
 namespace Lumaris.Views;
@@ -13,6 +14,7 @@ public sealed class HomePage : LumarisPage
     private readonly DispatcherTimer _timer;
     private readonly StackPanel _statsRow;
     private readonly TextBlock _hello;
+    private readonly InfoBar _error;
 
     public HomePage()
     {
@@ -34,6 +36,8 @@ public sealed class HomePage : LumarisPage
         });
         UiKit.SetCardContent(hero, heroPanel);
         col.Children.Add(hero);
+        _error = UiKit.ErrorBar(null);
+        col.Children.Add(_error);
 
         // Stats
         _statsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
@@ -43,9 +47,11 @@ public sealed class HomePage : LumarisPage
         var links = new (string Title, string Route, string Glyph)[]
         {
             ("Tâches", "tasks", "\uE8D4"), ("Planning", "timetable", "\uE787"),
-            ("Matières", "subjects", "\uEDA4"), ("Intelligence IA", "ai", "\uE99A"),
-            ("Fichiers", "files", "\uE8B7"), ("Websites", "websites", "\uE774"),
-            ("Outils", "tools", "\uE8EF"), ("Réglages", "settings", "\uE713"),
+            ("Matières", "subjects", "\uEDA4"), ("ÉcoleDirecte", "school", "\uE8A5"),
+            ("Intelligence IA", "ai", "\uE99A"), ("Luma", "luma", "\uE720"),
+            ("Rejoindre un LumaQuiz", "lumaquiz", "\uE7FC"),
+            ("Fichiers", "files", "\uE8B7"), ("Graphiques", "graph", "\uE9D2"), ("Websites", "websites", "\uE774"),
+            ("Outils", "tools", "\uE8EF"), ("Compte", "account", "\uE77B"), ("Réglages", "settings", "\uE713"),
         };
         foreach (var (title, route, glyph) in links)
         {
@@ -76,6 +82,8 @@ public sealed class HomePage : LumarisPage
     {
         var user = Auth.Session?.Username ?? "vous";
         _hello.Text = $"Bonjour,\n{user}.";
+        _error.IsOpen = !string.IsNullOrWhiteSpace(Store.LastError);
+        if (_error.IsOpen) _error.Message = "Synchronisation Lumaris : " + Store.LastError;
         var now = DateTime.Now.ToString("HH:mm");
         var todayCount = Store.AllRows().Count(kv =>
         {

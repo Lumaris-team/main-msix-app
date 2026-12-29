@@ -22,9 +22,14 @@ public sealed partial class MainWindow : Window
         ["subjects"] = typeof(SubjectsPage),
         ["timetable"] = typeof(TimetablePage),
         ["ai"] = typeof(AiPage),
+        ["school"] = typeof(SchoolPage),
+        ["luma"] = typeof(LumaPage),
+        ["lumaquiz"] = typeof(LumaQuizPage),
         ["files"] = typeof(FilesPage),
         ["websites"] = typeof(WebsitesPage),
         ["tools"] = typeof(ToolsPage),
+        ["graph"] = typeof(GraphPage),
+        ["account"] = typeof(AccountPage),
         ["settings"] = typeof(SettingsPage),
         ["login"] = typeof(LoginPage),
     };
@@ -45,7 +50,11 @@ public sealed partial class MainWindow : Window
 
         ApplyChrome();
         ThemeService.Changed += (_, _) => ApplyChrome();
-        _auth.SessionChanged += (_, _) => DispatcherQueue.TryEnqueue(ShowAuthGate);
+        _auth.SessionChanged += (_, session) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (session == null) ContentFrame.Navigate(typeof(LoginPage));
+            else if (ContentFrame.Content is LoginPage) ShowAuthGate();
+        });
         ShowAuthGate();
     }
 
@@ -80,7 +89,10 @@ public sealed partial class MainWindow : Window
     }
 
     /// Appelé par LoginPage après une connexion réussie.
-    public void OnLoginSuccess() => ShowAuthGate();
+    public void OnLoginSuccess()
+    {
+        if (ContentFrame.Content is LoginPage) ShowAuthGate();
+    }
 
     public void NavigateTo(string? route)
     {
@@ -88,6 +100,7 @@ public sealed partial class MainWindow : Window
         var query = raw.Contains('?') ? raw[(raw.IndexOf('?') + 1)..] : "";
         var section = raw.Split('?')[0].Trim('/');
         if (section == "logout") { _auth.SignOut(); return; }
+        if (section == "tasks_today") { section = "tasks"; query = "filter=0"; }
 
         if (section == "tasks" && query.Contains("new=1"))
             Views.TasksPage.PendingNewTask = true;
@@ -96,15 +109,15 @@ public sealed partial class MainWindow : Window
 
         if (!Routes.TryGetValue(section, out var type)) { section = "home"; type = typeof(HomePage); }
 
-        foreach (var item in Nav.MenuItems.OfType<NavigationViewItem>())
+        foreach (var item in Nav.MenuItems.OfType<NavigationViewItem>().Concat(Nav.FooterMenuItems.OfType<NavigationViewItem>()))
             item.IsSelected = item.Tag as string == section;
 
-        if (!_auth.IsAuthenticated)
+        if (!_auth.IsAuthenticated && section != "lumaquiz")
         {
             ContentFrame.Navigate(typeof(LoginPage));
             return;
         }
-        ContentFrame.Navigate(type, null, UiKit.ReduceMotion
+        ContentFrame.Navigate(type, section == "lumaquiz" ? query : null, UiKit.ReduceMotion
             ? new SuppressNavigationTransitionInfo()
             : new EntranceNavigationTransitionInfo());
     }

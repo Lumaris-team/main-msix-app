@@ -1,0 +1,407 @@
+using System.Text.Json.Nodes;
+using Microsoft.UI;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using Windows.Globalization;
+using Windows.Media.Core;
+using Windows.Media.Playback;
+using Windows.Media.SpeechRecognition;
+using Windows.Media.SpeechSynthesis;
+using Lumaris.Services;
+
+namespace Lumaris.Views;
+
+/// Assistant Luma pour Windows : une conversation unique, voix Windows,
+/// réponses courtes, historique synchronisé et confirmation séparée des actions.
+public sealed class LumaPage : LumarisPage
+{
+    private sealed record Message(string Role, string Text);
+    private sealed record PendingAction(string Id, string Summary, JsonObject Changes);
+
+    private readonly StackPanel _messages = new() { Spacing = 9 };
+    private readonly TextBox _input = new() { PlaceholderText = "Parler à Luma…", AcceptsReturn = true, MinHeight = 42, MaxHeight = 120, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _status = new() { Text = "Luma est prête", FontSize = 12, Foreground = UiKit.SecondaryText };
+    private readonly Button _send = new() { Content = "Envoyer", MinWidth = 82 };
+    private readonly Button _listen = new() { Content = "Parler", MinWidth = 82 };
+    private readonly Button _lock = new() { Content = "Écoute seule : non" };
+    private readonly Button _mute = new() { Content = "Voix : active" };
+    private readonly ProgressRing _busyRing = new() { Width = 18, Height = 18, IsActive = true, Visibility = Visibility.Collapsed };
+    private readonly Canvas _galaxy = new() { Width = 320, Height = 220, HorizontalAlignment = HorizontalAlignment.Center };
+    private readonly List<Ellipse> _particles = new();
+    private readonly DispatcherTimer _orbitTimer = new() { Interval = TimeSpan.FromMilliseconds(33) };
+    private readonly ScrollViewer _messageScroll;
+    private readonly InfoBar _error = UiKit.ErrorBar(null);
+    private readonly List<Message> _history = new();
+    private double _angle;
+    private bool _voiceMode = true;
+    private bool _listenOnly;
+    private bool _muted;
+    private string _palette = "aurora";
+    private bool _busy;
+    private bool _isActive;
+    private PendingAction? _pending;
+    private SpeechSynthesizer? _synthesizer;
+    private MediaPlayer? _player;
+    private TaskCompletionSource<bool>? _speechCompleted;
+
+    public LumaPage()
+    {
+        var root = new Grid { Margin = new Thickness(16, 8, 16, 14), RowSpacing = 8 };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Content = root;
+
+        var head = new Grid { ColumnSpacing = 10 };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var heading = new StackPanel { Spacing = 2 };
+        heading.Children.Add(new TextBlock { Text = "Luma", FontSize = 26, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.PrimaryText });
+        heading.Children.Add(_status);
+        head.Children.Add(heading);
+        _lock.Click += (_, _) => { _listenOnly = !_listenOnly; UpdateControls(); };
+        Grid.SetColumn(_lock, 1); head.Children.Add(_lock);
+        _mute.Click += async (_, _) =>
+        {
+            _muted = !_muted;
+            if (_muted) StopSpeech();
+            UpdateControls();
+            try { await Api.SaveWorkspacePrefAsync("luma.voice.muted", JsonValue.Create(_muted)!); }
+            catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; }
+        };
+        Grid.SetColumn(_mute, 2); head.Children.Add(_mute);
+        var paletteButton = new Button { Content = "Couleurs" };
+        var paletteMenu = new MenuFlyout();
+        foreach (var (key, label) in new[] { ("aurora", "Aurore"), ("solar", "Solaire"), ("ocean", "Océan"), ("nebula", "Nébuleuse"), ("graphite", "Graphite") })
+        {
+            var paletteKey = key;
+            var item = new MenuFlyoutItem { Text = label };
+            item.Click += async (_, _) => await SetPaletteAsync(paletteKey);
+            paletteMenu.Items.Add(item);
+        }
+        paletteButton.Flyout = paletteMenu;
+        Grid.SetColumn(paletteButton, 3); head.Children.Add(paletteButton);
+        root.Children.Add(head);
+
+        var body = new Grid { RowSpacing = 4 };
+        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        var hero = new StackPanel { Spacing = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
+        hero.Children.Add(new Viewbox { Child = _galaxy, Height = 230, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform });
+        hero.Children.Add(new TextBlock { Text = "Une conversation, tout Lumaris", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = UiKit.PrimaryText, HorizontalAlignment = HorizontalAlignment.Center });
+        hero.Children.Add(new TextBlock { Text = "Luma consulte les données utiles et te demande confirmation avant toute modification.", FontSize = 12, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 500 });
+        var heroCard = UiKit.Card(8, 18); UiKit.SetCardContent(heroCard, hero);
+        body.Children.Add(heroCard);
+
+        _messageScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _messages };
+        Grid.SetRow(_messageScroll, 1); body.Children.Add(_messageScroll);
+        Grid.SetRow(body, 1); root.Children.Add(body);
+
+        var composer = new StackPanel { Spacing = 7 };
+        composer.Children.Add(_error);
+        var inputRow = new Grid { ColumnSpacing = 8 };
+        inputRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        inputRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        inputRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        inputRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        inputRow.Children.Add(_input);
+        _send.Click += async (_, _) => await SendAsync(_input.Text, fromVoice: false);
+        Grid.SetColumn(_send, 1); inputRow.Children.Add(_send);
+        _listen.Click += async (_, _) => await ListenAsync();
+        Grid.SetColumn(_listen, 2); inputRow.Children.Add(_listen);
+        var switchMode = new Button { Content = "Chat" };
+        switchMode.Click += (_, _) =>
+        {
+            _voiceMode = !_voiceMode;
+            switchMode.Content = _voiceMode ? "Chat" : "Vocal";
+            _input.PlaceholderText = _voiceMode ? "Parler à Luma…" : "Écrire à Luma…";
+            UpdateGalaxy();
+        };
+        Grid.SetColumn(switchMode, 3); inputRow.Children.Add(switchMode);
+        composer.Children.Add(inputRow);
+        var toolsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        toolsRow.Children.Add(_busyRing);
+        toolsRow.Children.Add(new TextBlock { Text = "Les réponses vocales utilisent une voix française féminine installée sur Windows lorsque disponible.", FontSize = 11, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
+        var reset = new Button { Content = "Effacer la conversation", FontSize = 11, HorizontalAlignment = HorizontalAlignment.Right };
+        reset.Click += async (_, _) => await ResetAsync();
+        toolsRow.Children.Add(reset);
+        composer.Children.Add(toolsRow);
+        Grid.SetRow(composer, 2); root.Children.Add(composer);
+
+        CreateGalaxy();
+        _orbitTimer.Tick += (_, _) => { _angle += _busy ? 0.105 : _listenOnly ? 0.055 : 0.022; UpdateGalaxy(); };
+        _orbitTimer.Start();
+        UpdateControls();
+        Loaded += async (_, _) => { _isActive = true; _orbitTimer.Start(); await LoadHistoryAsync(); };
+        Unloaded += (_, _) => { _isActive = false; StopSpeech(); _orbitTimer.Stop(); };
+    }
+
+    private void CreateGalaxy()
+    {
+        _galaxy.Children.Clear(); _particles.Clear();
+        var palette = PaletteColors();
+        for (var i = 0; i < 68; i++)
+        {
+            var dot = new Ellipse
+            {
+                Width = i % 9 == 0 ? 5 : 2.4, Height = i % 9 == 0 ? 5 : 2.4,
+                Fill = new SolidColorBrush(palette[i % palette.Length]), Opacity = 0.48 + ((i * 13) % 50) / 100.0,
+            };
+            _particles.Add(dot); _galaxy.Children.Add(dot);
+        }
+        UpdateGalaxy();
+    }
+
+    private void UpdateGalaxy()
+    {
+        var palette = PaletteColors();
+        for (var i = 0; i < _particles.Count; i++)
+        {
+            var phase = i * Math.PI * 2 / _particles.Count + _angle;
+            var twist = Math.Sin(phase * 0.5) * 0.34;
+            var radius = 114 + 7 * Math.Sin(phase * 3);
+            var x = 160 + Math.Cos(phase) * radius;
+            var y = 110 + Math.Sin(phase + twist) * 66;
+            Canvas.SetLeft(_particles[i], x - _particles[i].Width / 2);
+            Canvas.SetTop(_particles[i], y - _particles[i].Height / 2);
+            if (_particles[i].Fill is SolidColorBrush brush) brush.Color = palette[i % 4];
+        }
+    }
+
+    private Color[] PaletteColors() => _palette switch
+    {
+        "solar" => new[] { Color.FromArgb(255, 0xFF, 0xD0, 0x5A), Color.FromArgb(255, 0xFF, 0x89, 0x50), Color.FromArgb(255, 0xFF, 0x59, 0x7A), Color.FromArgb(255, 0xFF, 0xE8, 0x9A) },
+        "ocean" => new[] { Color.FromArgb(255, 0x5F, 0xE8, 0xFF), Color.FromArgb(255, 0x38, 0xB6, 0xFF), Color.FromArgb(255, 0x47, 0x8B, 0xE8), Color.FromArgb(255, 0x7C, 0xF4, 0xD2) },
+        "nebula" => new[] { Color.FromArgb(255, 0xDC, 0x8C, 0xFF), Color.FromArgb(255, 0xA8, 0x79, 0xFF), Color.FromArgb(255, 0xF2, 0x78, 0xC8), Color.FromArgb(255, 0x7B, 0xAA, 0xFF) },
+        "graphite" => new[] { Color.FromArgb(255, 0xE8, 0xF0, 0xFA), Color.FromArgb(255, 0xB3, 0xC0, 0xD2), Color.FromArgb(255, 0x76, 0xA8, 0xFF), Color.FromArgb(255, 0xC9, 0xD5, 0xE6) },
+        _ => new[] { Color.FromArgb(255, 0x66, 0xE6, 0xFF), Color.FromArgb(255, 0x4C, 0x94, 0xFF), Color.FromArgb(255, 0xB9, 0x7C, 0xFF), Color.FromArgb(255, 0xF5, 0x77, 0xD6) },
+    };
+
+    private async Task SetPaletteAsync(string palette)
+    {
+        _palette = palette;
+        UpdateGalaxy();
+        try { await Api.SaveWorkspacePrefAsync("luma.appearance", JsonValue.Create(palette)!); }
+        catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; }
+    }
+
+    private async Task LoadHistoryAsync()
+    {
+        try
+        {
+            var rows = await Api.LumaHistoryAsync();
+            try
+            {
+                var preferences = await Api.WorkspacePrefsAsync();
+                if (preferences["luma.appearance"] is JsonObject paletteEntry && paletteEntry["value"] is JsonValue paletteValue && paletteValue.TryGetValue<string>(out var savedPalette) && savedPalette is "aurora" or "solar" or "ocean" or "nebula" or "graphite")
+                    _palette = savedPalette;
+                if (preferences["luma.voice.muted"] is JsonObject muteEntry && muteEntry["value"] is JsonValue muteValue && muteValue.TryGetValue<bool>(out var savedMute)) _muted = savedMute;
+            }
+            catch { }
+            UpdateControls(); UpdateGalaxy();
+            _history.Clear();
+            foreach (var row in rows)
+            {
+                var role = J.Str(row, "role");
+                var text = First(row, "text", "content", "message");
+                if ((role is "user" or "assistant") && text.Length > 0) _history.Add(new Message(role, text));
+            }
+            RebuildMessages();
+        }
+        catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; }
+    }
+
+    private async Task ListenAsync()
+    {
+        if (_busy) return;
+        var wasListenOnly = _listenOnly;
+        var continueListenOnly = false;
+        _listen.IsEnabled = false; _error.IsOpen = false;
+        _status.Text = _listenOnly ? "Écoute seule · je n’enverrai aucune réponse" : "J’écoute · fin automatique après 3 secondes de silence";
+        try
+        {
+            using var recognizer = new SpeechRecognizer(new Language("fr-FR"));
+            recognizer.Timeouts.EndSilenceTimeout = TimeSpan.FromSeconds(3);
+            recognizer.Timeouts.InitialSilenceTimeout = TimeSpan.FromSeconds(20);
+            var compiled = await recognizer.CompileConstraintsAsync();
+            if (compiled.Status != SpeechRecognitionResultStatus.Success)
+                throw new InvalidOperationException("La reconnaissance française n’est pas disponible. Vérifie la langue de reconnaissance vocale dans Windows.");
+            var result = await recognizer.RecognizeAsync();
+            if (!_isActive) return;
+            var text = result.Status == SpeechRecognitionResultStatus.Success ? result.Text.Trim() : "";
+            if (text.Length == 0) { _status.Text = "Je n’ai pas entendu de phrase complète."; continueListenOnly = _listenOnly; return; }
+            // A phrase captured while locked never becomes an AI request,
+            // even if the user unlocks before recognition returns.
+            if (wasListenOnly || _listenOnly)
+            {
+                _history.Add(new Message("user", text));
+                _status.Text = "Écoute seule · phrase reçue, aucune réponse générée";
+                RebuildMessages();
+                continueListenOnly = _listenOnly;
+            }
+            else await SendAsync(text, fromVoice: true);
+        }
+        catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; _status.Text = "L’écoute est arrêtée"; }
+        finally
+        {
+            _listen.IsEnabled = true; UpdateControls();
+            if (continueListenOnly && _listenOnly && _isActive) _ = ListenAsync();
+        }
+    }
+
+    private async Task SendAsync(string text, bool fromVoice)
+    {
+        text = text.Trim();
+        if (text.Length == 0 || _busy) return;
+        if (_listenOnly)
+        {
+            _history.Add(new Message("user", text));
+            if (!fromVoice) _input.Text = "";
+            _status.Text = "Écoute seule · aucune réponse générée";
+            RebuildMessages(); return;
+        }
+        if (!fromVoice) _input.Text = "";
+        _busy = true; _error.IsOpen = false; _status.Text = "Luma réfléchit…";
+        var resumeVoice = false;
+        _history.Add(new Message("user", text));
+        UpdateControls(); RebuildMessages();
+        try
+        {
+            var response = await Api.LumaTurnAsync(text);
+            var answer = First(response, "text");
+            if (answer.Length == 0) answer = "Je n’ai pas réussi à terminer cette demande.";
+            _history.Add(new Message("assistant", answer));
+            _pending = response["pending"] is JsonObject pending
+                ? new PendingAction(J.Str(pending, "id"), J.Str(pending, "summary"), J.Dict(pending["changes"]))
+                : null;
+            RebuildMessages();
+            if (fromVoice && _voiceMode && !_muted) await SpeakAsync(answer);
+            resumeVoice = fromVoice && _voiceMode && _pending == null;
+            _status.Text = _pending == null ? "Luma est prête" : "Une confirmation est requise";
+        }
+        catch (Exception ex)
+        {
+            _error.IsOpen = true; _error.Message = ex.Message;
+            _history.Add(new Message("assistant", "Je n’ai pas pu accéder à cette demande. Réessaie dans un instant."));
+            _status.Text = "Luma est prête";
+        }
+        finally
+        {
+            _busy = false; UpdateControls(); RebuildMessages();
+            if (resumeVoice && !_listenOnly && _isActive) _ = ListenAsync();
+        }
+    }
+
+    private async Task SpeakAsync(string text)
+    {
+        try
+        {
+            _status.Text = "Luma parle…";
+            _synthesizer ??= new SpeechSynthesizer();
+            var voice = SpeechSynthesizer.AllVoices.FirstOrDefault(v => v.Language.StartsWith("fr", StringComparison.OrdinalIgnoreCase) && v.Gender == VoiceGender.Female)
+                ?? SpeechSynthesizer.AllVoices.FirstOrDefault(v => v.Language.StartsWith("fr", StringComparison.OrdinalIgnoreCase));
+            if (voice != null) _synthesizer.Voice = voice;
+            using var stream = await _synthesizer.SynthesizeTextToStreamAsync(text);
+            _player?.Dispose(); _player = new MediaPlayer();
+            var completed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _speechCompleted = completed;
+            _player.MediaEnded += (_, _) => completed.TrySetResult(true);
+            _player.MediaFailed += (_, _) => completed.TrySetResult(false);
+            _player.Source = MediaSource.CreateFromStream(stream, stream.ContentType);
+            _player.Play();
+            await completed.Task.WaitAsync(TimeSpan.FromSeconds(90));
+        }
+        catch (Exception ex) { _error.IsOpen = true; _error.Message = "Lecture vocale indisponible : " + ex.Message; }
+        finally
+        {
+            _speechCompleted = null;
+            _status.Text = "Luma est prête";
+        }
+    }
+
+    private async Task ConfirmAsync(bool confirm)
+    {
+        if (_pending == null || _pending.Id.Length == 0 || _busy) return;
+        var pending = _pending;
+        _busy = true; _status.Text = confirm ? "Luma vérifie la modification…" : "Annulation…"; UpdateControls();
+        try
+        {
+            var result = await Api.LumaConfirmAsync(pending.Id, confirm);
+            var response = J.Bool(result, "confirmed") ? "C’est fait, la modification est enregistrée." : "D’accord, je n’ai rien changé.";
+            _history.Add(new Message("assistant", response)); _pending = null;
+        }
+        catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; }
+        finally { _busy = false; _status.Text = "Luma est prête"; UpdateControls(); RebuildMessages(); }
+    }
+
+    private async Task ResetAsync()
+    {
+        if (_busy) return;
+        var dialog = new ContentDialog { Title = "Effacer la conversation Luma ?", Content = "Cette opération efface l’historique enregistré pour Luma.", PrimaryButtonText = "Effacer", CloseButtonText = "Annuler", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        try { await Api.LumaResetAsync(); _history.Clear(); _pending = null; _error.IsOpen = false; RebuildMessages(); }
+        catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; }
+    }
+
+    private void RebuildMessages()
+    {
+        _messages.Children.Clear();
+        if (_history.Count == 0)
+            _messages.Children.Add(UiKit.EmptyState("Bonjour, je suis Luma", "Pose une question, ou demande-moi de retrouver et modifier une information de Lumaris."));
+        foreach (var message in _history)
+        {
+            var isUser = message.Role == "user";
+            var card = new Border
+            {
+                CornerRadius = new CornerRadius(14), Padding = new Thickness(13, 9, 13, 9), MaxWidth = 680,
+                HorizontalAlignment = isUser ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+                Background = isUser ? UiKit.Accent : new SolidColorBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF)),
+                Child = new TextBlock { Text = message.Text, FontSize = 13, Foreground = isUser ? new SolidColorBrush(Colors.White) : UiKit.PrimaryText, TextWrapping = TextWrapping.Wrap },
+            };
+            _messages.Children.Add(card);
+        }
+        if (_pending != null) _messages.Children.Add(PendingCard(_pending));
+        _messageScroll.UpdateLayout(); _messageScroll.ChangeView(null, _messageScroll.ScrollableHeight, null, true);
+    }
+
+    private UIElement PendingCard(PendingAction pending)
+    {
+        var stack = new StackPanel { Spacing = 8 };
+        stack.Children.Add(new TextBlock { Text = "Vérification terminée · confirmation requise", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.Accent });
+        stack.Children.Add(new TextBlock { Text = pending.Summary, FontSize = 13, Foreground = UiKit.PrimaryText, TextWrapping = TextWrapping.Wrap });
+        if (pending.Changes.Count > 0)
+            stack.Children.Add(new TextBlock { Text = string.Join("\n", pending.Changes.Select(kv => $"{kv.Key} : {kv.Value?.ToString() ?? "—"}")), FontSize = 11, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap });
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var yes = new Button { Content = "Confirmer" }; yes.Click += async (_, _) => await ConfirmAsync(true);
+        var no = new Button { Content = "Annuler" }; no.Click += async (_, _) => await ConfirmAsync(false);
+        buttons.Children.Add(yes); buttons.Children.Add(no); stack.Children.Add(buttons);
+        var card = UiKit.Card(13); UiKit.SetCardContent(card, stack); return card;
+    }
+
+    private void UpdateControls()
+    {
+        _lock.Content = _listenOnly ? "Écoute seule : oui" : "Écoute seule : non";
+        _mute.Content = _muted ? "Voix : coupée" : "Voix : active";
+        _send.IsEnabled = !_busy; _input.IsEnabled = !_busy; _listen.IsEnabled = !_busy;
+        _busyRing.Visibility = _busy ? Visibility.Visible : Visibility.Collapsed;
+        _status.Text = _busy ? "Luma réfléchit…" : _status.Text;
+    }
+
+    private void StopSpeech()
+    {
+        _speechCompleted?.TrySetResult(false);
+        _speechCompleted = null;
+        try { _player?.Pause(); _player?.Dispose(); _player = null; } catch { }
+        try { _synthesizer?.Dispose(); _synthesizer = null; } catch { }
+    }
+
+    private static string First(JsonNode? node, params string[] keys)
+    {
+        foreach (var key in keys) if (J.Str(node, key) is { Length: > 0 } value) return value;
+        return "";
+    }
+}

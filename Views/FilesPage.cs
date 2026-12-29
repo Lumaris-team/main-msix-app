@@ -32,9 +32,17 @@ public sealed class FilesPage : LumarisPage
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.Children.Add(new TextBlock { Text = "Fichiers", FontSize = 28, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.PrimaryText });
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var upload = new Button { Content = "Téléverser", Padding = new Thickness(10, 7, 10, 7) };
+        upload.Click += async (_, _) => await UploadAsync();
+        actions.Children.Add(upload);
+        var folder = new Button { Content = "Nouveau dossier", Padding = new Thickness(10, 7, 10, 7) };
+        folder.Click += async (_, _) => await CreateFolderAsync();
+        actions.Children.Add(folder);
         var refresh = new Button { Content = "↻", FontSize = 16, Width = 40, Height = 40, Padding = new Thickness(0), Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0), Foreground = UiKit.SecondaryText };
         refresh.Click += async (_, _) => await LoadAsync();
-        Grid.SetColumn(refresh, 1); header.Children.Add(refresh);
+        actions.Children.Add(refresh);
+        Grid.SetColumn(actions, 1); header.Children.Add(actions);
         root.Children.Add(header);
 
         _crumbs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
@@ -91,7 +99,11 @@ public sealed class FilesPage : LumarisPage
         {
             var item = f;
             var card = FileCard(item, "📁", UiKit.Accent, null);
-            card.PointerPressed += (_, _) => { _path.Add(item.Name); _ = LoadAsync(); };
+            card.PointerPressed += (_, e) =>
+            {
+                if (e.GetCurrentPoint(card).Properties.IsRightButtonPressed) return;
+                _path.Add(item.Name); _ = LoadAsync();
+            };
             _list.Children.Add(card);
         }
         foreach (var f in _files)
@@ -103,9 +115,14 @@ public sealed class FilesPage : LumarisPage
                 Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0),
                 VerticalAlignment = VerticalAlignment.Center,
             };
+            del.PointerPressed += (_, e) => e.Handled = true;
             del.Click += async (_, _) => await DeleteAsync(item);
             var card = FileCard(item, IconFor(item.Name), UiKit.SecondaryText, "⬇", del);
-            card.PointerPressed += async (_, _) => await OpenAsync(item);
+            card.PointerPressed += async (_, e) =>
+            {
+                if (e.OriginalSource is Button) return;
+                await OpenAsync(item);
+            };
             _list.Children.Add(card);
         }
     }
@@ -152,6 +169,11 @@ public sealed class FilesPage : LumarisPage
             grid.Children.Add(action);
         }
         UiKit.SetCardContent(card, grid);
+        var menu = new MenuFlyout();
+        var rename = new MenuFlyoutItem { Text = "Renommer" };
+        rename.Click += async (_, _) => await RenameAsync(f);
+        menu.Items.Add(rename);
+        card.ContextFlyout = menu;
         return card;
     }
 
@@ -202,18 +224,94 @@ public sealed class FilesPage : LumarisPage
         try
         {
             var url = await Api.FileDownloadUrlAsync(f.Path);
-            await Launcher.LaunchUriAsync(new Uri(url));
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+                throw new InvalidOperationException("Le lien du fichier n’est pas sécurisé.");
+            await Launcher.LaunchUriAsync(uri);
         }
         catch (Exception ex) { _errorBar.IsOpen = true; _errorBar.Message = ex.Message; }
     }
 
     private async Task DeleteAsync(ApiClient.FileItem f)
     {
+        var confirm = new ContentDialog
+        {
+            Title = "Supprimer ce fichier ?", Content = f.Name,
+            PrimaryButtonText = "Supprimer", CloseButtonText = "Annuler",
+            DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot,
+        };
+        if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
         try
         {
             await Api.FileDeleteAsync(f.Path);
             await LoadAsync();
         }
         catch (Exception ex) { _errorBar.IsOpen = true; _errorBar.Message = ex.Message; }
+    }
+
+    private async Task UploadAsync()
+    {
+        try
+        {
+            var picker = new Windows.Storage.Pickers.FileOpenPicker();
+            picker.FileTypeFilter.Add("*");
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindowInstance!);
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+            var file = await picker.PickSingleFileAsync();
+            if (file == null) return;
+            if (new FileInfo(file.Path).Length > 64L * 1024 * 1024)
+                throw new InvalidOperationException("La limite d’envoi est de 64 Mo par fichier.");
+            var relativePath = string.Join("/", _path.Append(file.Name));
+            _errorBar.IsOpen = false;
+            await Api.FileUploadAsync(file.Path, relativePath);
+            await LoadAsync();
+        }
+        catch (Exception ex) { _errorBar.IsOpen = true; _errorBar.Message = ex.Message; }
+    }
+
+    private async Task CreateFolderAsync()
+    {
+        var nameBox = new TextBox { Header = "Nom du dossier", MaxLength = 120 };
+        var error = UiKit.ErrorBar(null);
+        var dialog = new ContentDialog
+        {
+            Title = "Nouveau dossier", Content = new StackPanel { Spacing = 8, MinWidth = 340, Children = { nameBox, error } },
+            PrimaryButtonText = "Créer", CloseButtonText = "Annuler", DefaultButton = ContentDialogButton.Primary, XamlRoot = XamlRoot,
+        };
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            var name = nameBox.Text.Trim();
+            if (name.Length == 0 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            { args.Cancel = true; error.IsOpen = true; error.Message = "Saisis un nom de dossier valide."; return; }
+            args.Cancel = true;
+            try
+            {
+                var path = string.Join("/", _path.Append(name));
+                await Api.FileCreateFolderAsync(path);
+                dialog.Hide(); await LoadAsync();
+            }
+            catch (Exception ex) { error.IsOpen = true; error.Message = ex.Message; }
+        };
+        await dialog.ShowAsync();
+    }
+
+    private async Task RenameAsync(ApiClient.FileItem file)
+    {
+        var nameBox = new TextBox { Header = "Nouveau nom", Text = file.Name, MaxLength = 255 };
+        var error = UiKit.ErrorBar(null);
+        var dialog = new ContentDialog
+        {
+            Title = "Renommer", Content = new StackPanel { Spacing = 8, MinWidth = 340, Children = { nameBox, error } },
+            PrimaryButtonText = "Renommer", CloseButtonText = "Annuler", DefaultButton = ContentDialogButton.Primary, XamlRoot = XamlRoot,
+        };
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            var name = nameBox.Text.Trim();
+            if (name.Length == 0 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            { args.Cancel = true; error.IsOpen = true; error.Message = "Saisis un nom de fichier valide."; return; }
+            args.Cancel = true;
+            try { await Api.FileRenameAsync(file.Path, name); dialog.Hide(); await LoadAsync(); }
+            catch (Exception ex) { error.IsOpen = true; error.Message = ex.Message; }
+        };
+        await dialog.ShowAsync();
     }
 }

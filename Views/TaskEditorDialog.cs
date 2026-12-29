@@ -23,6 +23,10 @@ public sealed class TaskEditorDialog : ContentDialog
     private readonly CheckBox _pushTasks = new() { Content = "Notifications push" };
     private readonly CheckBox _hasDate = new() { Content = "Date d'échéance" };
     private readonly DatePicker _datePicker = new() { Visibility = Visibility.Collapsed };
+    private readonly ComboBox _entityType = new() { Header = "Type", Width = 260 };
+    private readonly StackPanel _recurrenceExtras = new() { Spacing = 8, Visibility = Visibility.Collapsed };
+    private readonly List<(DatePicker Start, DatePicker End)> _includedRanges = new();
+    private readonly List<(DatePicker Start, DatePicker End)> _excludedRanges = new();
     private readonly CheckBox _remind = new() { Content = "Rappel actif" };
     private readonly ComboBox _frequency = new() { Header = "Fréquence", Width = 200 };
     private readonly NumberBox _durHours = new() { Header = "Heures", Width = 110, Minimum = 0, Maximum = 99, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
@@ -36,6 +40,7 @@ public sealed class TaskEditorDialog : ContentDialog
     private readonly ComboBox _label = new() { Header = "Étiquette", Width = 240 };
     private readonly ComboBox _action = new() { Header = "Action liée", Width = 240 };
     private readonly InfoBar _error = new() { Severity = InfoBarSeverity.Error, IsOpen = false, IsClosable = true };
+    private string _entityTypeKey = "tasks";
 
     private static readonly (string Key, string Label)[] Freqs =
     {
@@ -57,6 +62,7 @@ public sealed class TaskEditorDialog : ContentDialog
         var taskTable = isNew
             ? (table is "events" or "repeat_events" ? table : "tasks")
             : table;
+        _entityTypeKey = taskTable;
 
         Title = isNew ? "Nouvelle tâche" : "Modifier";
         PrimaryButtonText = "Enregistrer";
@@ -83,6 +89,26 @@ public sealed class TaskEditorDialog : ContentDialog
         FillStrCombo(_frequency, Freqs, row != null ? J.Str(row, "frequency") : "");
         FillStrCombo(_action, Actions, row != null ? J.Str(row, "linked_action") : "");
 
+        if (isNew)
+        {
+            foreach (var (key, label) in new[]
+            {
+                ("tasks", "Tâche"), ("events", "Événement"),
+                ("repeat_tasks", "Tâche récurrente"), ("repeat_events", "Événement récurrent"),
+            }) _entityType.Items.Add(new ComboBoxItem { Content = label, Tag = key });
+            _entityType.SelectedIndex = Array.FindIndex(new[] { "tasks", "events", "repeat_tasks", "repeat_events" }, x => x == taskTable);
+            _entityType.SelectionChanged += (_, _) =>
+            {
+                if (_entityType.SelectedItem is ComboBoxItem { Tag: string selected })
+                {
+                    _entityTypeKey = selected;
+                    if (!selected.Contains("repeat", StringComparison.Ordinal)) _frequency.SelectedIndex = 0;
+                    ConfigureRecurrenceControls();
+                }
+            };
+        }
+        else _entityType.Visibility = Visibility.Collapsed;
+
         // Pré-remplit depuis la ligne existante
         if (row != null)
         {
@@ -97,6 +123,8 @@ public sealed class TaskEditorDialog : ContentDialog
             var totalDur = J.Int(row, "duration");
             _durHours.Value = totalDur / 60;
             _durMinutes.Value = totalDur % 60;
+            LoadPeriodRanges(row["periods"], _includedRanges);
+            LoadPeriodRanges(row["excludes_periods"], _excludedRanges);
         }
 
         _hasDate.Checked += (_, _) => _datePicker.Visibility = Visibility.Visible;
@@ -108,6 +136,7 @@ public sealed class TaskEditorDialog : ContentDialog
         var card1 = UiKit.Card(14);
         var p1 = new StackPanel { Spacing = 10 };
         p1.Children.Add(SectionLabel("Tâche"));
+        if (isNew) p1.Children.Add(_entityType);
         p1.Children.Add(_title); p1.Children.Add(_body);
         var checks1 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 18 };
         checks1.Children.Add(_isDone); checks1.Children.Add(_isHomework); checks1.Children.Add(_pushTasks);
@@ -119,7 +148,7 @@ public sealed class TaskEditorDialog : ContentDialog
         var p2 = new StackPanel { Spacing = 10 };
         p2.Children.Add(SectionLabel("Planification"));
         p2.Children.Add(_hasDate); p2.Children.Add(_datePicker); p2.Children.Add(_remind);
-        p2.Children.Add(_frequency);
+        p2.Children.Add(_frequency); p2.Children.Add(_recurrenceExtras);
         var durRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         durRow.Children.Add(_durHours); durRow.Children.Add(_durMinutes);
         p2.Children.Add(durRow);
@@ -141,6 +170,8 @@ public sealed class TaskEditorDialog : ContentDialog
 
         root.Children.Add(_error);
         Content = new ScrollViewer { Content = root, MaxHeight = 560 };
+
+        ConfigureRecurrenceControls();
 
         PrimaryButtonClick += OnSave;
         Opened += (_, _) => PopulateLookups();
@@ -215,10 +246,18 @@ public sealed class TaskEditorDialog : ContentDialog
             ["linked_action"] = SelectedStr(_action),
             ["frequency"] = SelectedStr(_frequency),
             ["duration"] = (int)(_durHours.Value ?? 0) * 60 + (int)(_durMinutes.Value ?? 0),
-            ["remind_date"] = remindDate?.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'") ?? "",
+            // Keep the calendar day chosen in Windows. Converting local
+            // midnight to UTC can silently move a recurring anchor a day back.
+            ["remind_date"] = remindDate?.ToString("yyyy-MM-dd'T'00:00:00'Z'", System.Globalization.CultureInfo.InvariantCulture) ?? "",
         };
         // Repeat rows track done per occurrence — no is_done column.
-        if (!_table.Contains("repeat")) fields["is_done"] = _isDone.IsChecked == true ? 1 : 0;
+        var repeat = EffectiveTable.Contains("repeat", StringComparison.Ordinal);
+        if (!repeat) fields["is_done"] = _isDone.IsChecked == true ? 1 : 0;
+        if (repeat)
+        {
+            fields["periods"] = RangesJson(_includedRanges);
+            fields["excludes_periods"] = RangesJson(_excludedRanges);
+        }
         return fields;
     }
 
@@ -230,9 +269,7 @@ public sealed class TaskEditorDialog : ContentDialog
         try
         {
             var fields = BuildFields();
-            var taskTable = _row == null
-                ? (_table is "events" or "repeat_events" ? _table : "tasks")
-                : _table;
+            var taskTable = EffectiveTable;
             if (_row == null)
                 await _store.CreateTaskAsync(taskTable, fields);
             else
@@ -243,5 +280,105 @@ public sealed class TaskEditorDialog : ContentDialog
         {
             _error.IsOpen = true; _error.Message = ex.Message;
         }
+    }
+
+    private string EffectiveTable => _row == null ? _entityTypeKey : _table;
+
+    private void ConfigureRecurrenceControls()
+    {
+        var repeat = EffectiveTable.Contains("repeat", StringComparison.Ordinal);
+        _frequency.Visibility = repeat ? Visibility.Visible : Visibility.Collapsed;
+        _recurrenceExtras.Visibility = repeat ? Visibility.Visible : Visibility.Collapsed;
+        _isDone.Visibility = repeat ? Visibility.Collapsed : Visibility.Visible;
+        if (repeat)
+        {
+            _hasDate.IsChecked = true;
+            _hasDate.IsEnabled = false;
+            _datePicker.Visibility = Visibility.Visible;
+            if (_row == null && SelectedStr(_frequency).Length == 0)
+                _frequency.SelectedIndex = Array.FindIndex(Freqs, item => item.Key == "weekly");
+            if (_recurrenceExtras.Children.Count == 0) BuildPeriodEditors();
+        }
+        else
+        {
+            _hasDate.IsEnabled = true;
+            _datePicker.Visibility = _hasDate.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private void BuildPeriodEditors()
+    {
+        _recurrenceExtras.Children.Clear();
+        _recurrenceExtras.Children.Add(new TextBlock
+        {
+            Text = "Périodes à inclure ou exclure · chaque plage utilise une date de début et une date de fin.",
+            FontSize = 12, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap,
+        });
+        AddRangeEditor("Périodes incluses", _includedRanges);
+        AddRangeEditor("Périodes exclues", _excludedRanges);
+    }
+
+    private void AddRangeEditor(string title, List<(DatePicker Start, DatePicker End)> ranges)
+    {
+        var section = new StackPanel { Spacing = 7 };
+        section.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = UiKit.PrimaryText });
+        var list = new StackPanel { Spacing = 6 };
+        void Render()
+        {
+            list.Children.Clear();
+            foreach (var range in ranges.ToArray())
+            {
+                var row = new Grid { ColumnSpacing = 8 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                range.Start.Header = "Du"; range.End.Header = "Au";
+                row.Children.Add(range.Start); Grid.SetColumn(range.End, 1); row.Children.Add(range.End);
+                var remove = new Button { Content = "Retirer", VerticalAlignment = VerticalAlignment.Bottom };
+                remove.Click += (_, _) => { ranges.Remove(range); Render(); };
+                Grid.SetColumn(remove, 2); row.Children.Add(remove);
+                list.Children.Add(row);
+            }
+        }
+        var add = new Button { Content = "+ Ajouter une plage", HorizontalAlignment = HorizontalAlignment.Left, FontSize = 12 };
+        add.Click += (_, _) =>
+        {
+            var start = DateTimeOffset.Now.Date;
+            ranges.Add((new DatePicker { Date = start }, new DatePicker { Date = start }));
+            Render();
+        };
+        section.Children.Add(list); section.Children.Add(add); _recurrenceExtras.Children.Add(section); Render();
+    }
+
+    private static void LoadPeriodRanges(JsonNode? raw, List<(DatePicker Start, DatePicker End)> target)
+    {
+        target.Clear();
+        if (raw is JsonValue value && value.TryGetValue<string>(out var text))
+        {
+            try { raw = JsonNode.Parse(text); } catch { return; }
+        }
+        if (raw is not JsonArray array) return;
+        foreach (var item in array)
+        {
+            var start = ""; var end = "";
+            if (item is JsonArray pair && pair.Count >= 2)
+            { start = pair[0]?.ToString() ?? ""; end = pair[1]?.ToString() ?? ""; }
+            else if (item is JsonObject obj)
+            { start = J.Str(obj, "start"); end = J.Str(obj, "end"); }
+            if (DateTimeOffset.TryParse(start, out var from) && DateTimeOffset.TryParse(end, out var to))
+                target.Add((new DatePicker { Date = from }, new DatePicker { Date = to }));
+        }
+    }
+
+    private static JsonArray RangesJson(IEnumerable<(DatePicker Start, DatePicker End)> ranges)
+    {
+        var array = new JsonArray();
+        foreach (var (start, end) in ranges)
+        {
+            var from = start.Date.Date; var to = end.Date.Date;
+            if (to < from) (from, to) = (to, from);
+            array.Add(new JsonArray(JsonValue.Create(from.ToString("yyyy-MM-dd")), JsonValue.Create(to.ToString("yyyy-MM-dd"))));
+        }
+        return array;
     }
 }

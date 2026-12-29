@@ -101,6 +101,14 @@ public sealed class SubjectsPage : LumarisPage
         UiKit.SetCardContent(info, ip);
         root.Children.Add(info);
 
+        var createQuiz = new Button { Content = "Créer un LumaQuiz sur toute la matière", HorizontalAlignment = HorizontalAlignment.Left };
+        createQuiz.Click += async (_, _) =>
+        {
+            dlg.Hide();
+            await LumaQuizCreateDialog.ShowAsync(XamlRoot, Api, sid, J.Str(subject, "subject_name"), Store.ChaptersOf(sid));
+        };
+        root.Children.Add(createQuiz);
+
         var chHeader = new TextBlock { Text = $"Chapitres ({Store.ChaptersOf(sid).Count})", FontWeight = Microsoft.UI.Text.FontWeights.Bold, FontSize = 14, Foreground = UiKit.PrimaryText };
         root.Children.Add(chHeader);
 
@@ -197,6 +205,24 @@ public sealed class SubjectsPage : LumarisPage
         if (J.Str(chapter, "teacher_notes").Length > 0) Field("Notes de la prof", J.Str(chapter, "teacher_notes"));
         if (J.Str(chapter, "body").Length > 0) Field("Cours", J.Str(chapter, "body"));
         if (J.Str(chapter, "raw_lessons").Length > 0) Field("Support de cours", J.Str(chapter, "raw_lessons"));
+
+        var graphButton = new Button { Content = "Ouvrir le laboratoire de graphiques", HorizontalAlignment = HorizontalAlignment.Left };
+        graphButton.Click += (_, _) =>
+        {
+            dlg.Hide();
+            GraphPage.PendingSubjectId = J.Int(chapter, "subject_id");
+            ((MainWindow)App.MainWindowInstance!).NavigateTo("graph");
+        };
+        root.Children.Add(graphButton);
+
+        var quizButton = new Button { Content = "Créer un LumaQuiz sur ce chapitre", HorizontalAlignment = HorizontalAlignment.Left };
+        quizButton.Click += async (_, _) =>
+        {
+            dlg.Hide();
+            var subjectId = J.Int(chapter, "subject_id");
+            await LumaQuizCreateDialog.ShowAsync(XamlRoot, Api, subjectId, Store.SubjectName(subjectId), Store.ChaptersOf(subjectId), chapter);
+        };
+        root.Children.Add(quizButton);
 
         if (cards.Count > 0)
         {
