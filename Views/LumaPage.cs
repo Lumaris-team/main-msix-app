@@ -3,6 +3,7 @@ using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Globalization;
 using Windows.Media.Core;
@@ -23,6 +24,9 @@ public sealed class LumaPage : LumarisPage
     private readonly StackPanel _messages = new() { Spacing = 9 };
     private readonly TextBox _input = new() { PlaceholderText = "Parler à Luma…", AcceptsReturn = true, MinHeight = 42, MaxHeight = 120, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _status = new() { Text = "Luma est prête", FontSize = 12, Foreground = UiKit.SecondaryText };
+    private readonly TextBlock _replyText = new() { FontSize = 14, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, Foreground = UiKit.PrimaryText };
+    private readonly Border _replyBubble = new() { Visibility = Visibility.Collapsed, Opacity = 0, Padding = new Thickness(14, 10, 14, 10), CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(Color.FromArgb(0x36, 0xD4, 0xD7, 0xFF)), MaxWidth = 540, HorizontalAlignment = HorizontalAlignment.Center };
+    private Storyboard? _replyFade;
     private readonly Button _send = new() { Content = "Envoyer", MinWidth = 82 };
     private readonly Button _listen = new() { Content = "Parler", MinWidth = 82 };
     private readonly Button _lock = new() { Content = "Écoute seule : non" };
@@ -92,6 +96,15 @@ public sealed class LumaPage : LumarisPage
         body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         var hero = new StackPanel { Spacing = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
         hero.Children.Add(new Viewbox { Child = _galaxy, Height = 230, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform });
+        _replyBubble.Child = _replyText;
+        _replyBubble.Background = new AcrylicBrush
+        {
+            BackgroundSource = AcrylicBackgroundSource.HostBackdrop,
+            TintColor = Color.FromArgb(255, 24, 28, 58),
+            TintOpacity = 0.58,
+            FallbackColor = Color.FromArgb(238, 24, 28, 58),
+        };
+        hero.Children.Add(_replyBubble);
         hero.Children.Add(new TextBlock { Text = "Une conversation, tout Lumaris", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = UiKit.PrimaryText, HorizontalAlignment = HorizontalAlignment.Center });
         hero.Children.Add(new TextBlock { Text = "Luma consulte les données utiles et te demande confirmation avant toute modification.", FontSize = 12, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 500 });
         var heroCard = UiKit.Card(8, 18); UiKit.SetCardContent(heroCard, hero);
@@ -119,6 +132,8 @@ public sealed class LumaPage : LumarisPage
             _voiceMode = !_voiceMode;
             switchMode.Content = _voiceMode ? "Chat" : "Vocal";
             _input.PlaceholderText = _voiceMode ? "Parler à Luma…" : "Écrire à Luma…";
+            FadeReply();
+            RebuildMessages();
             UpdateGalaxy();
         };
         Grid.SetColumn(switchMode, 3); inputRow.Children.Add(switchMode);
@@ -189,6 +204,36 @@ public sealed class LumaPage : LumarisPage
         catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; }
     }
 
+    private void ShowReply(string text, bool show)
+    {
+        if (!show) { FadeReply(); return; }
+        _replyFade?.Stop();
+        _replyFade = null;
+        _replyText.Text = text;
+        _replyBubble.Visibility = Visibility.Visible;
+        _replyBubble.Opacity = 1;
+    }
+
+    private void FadeReply()
+    {
+        if (_replyBubble.Visibility != Visibility.Visible) return;
+        _replyFade?.Stop();
+        var storyboard = new Storyboard();
+        var opacity = new DoubleAnimation { To = 0, Duration = new Duration(TimeSpan.FromMilliseconds(360)) };
+        Storyboard.SetTarget(opacity, _replyBubble);
+        Storyboard.SetTargetProperty(opacity, "Opacity");
+        storyboard.Children.Add(opacity);
+        storyboard.Completed += (_, _) =>
+        {
+            if (!ReferenceEquals(_replyFade, storyboard)) return;
+            _replyBubble.Visibility = Visibility.Collapsed;
+            _replyText.Text = "";
+            _replyFade = null;
+        };
+        _replyFade = storyboard;
+        storyboard.Begin();
+    }
+
     private async Task LoadHistoryAsync()
     {
         try
@@ -206,10 +251,13 @@ public sealed class LumaPage : LumarisPage
             _history.Clear();
             foreach (var row in rows)
             {
+                if (row["show"] is JsonValue showValue && showValue.TryGetValue<bool>(out var shouldShow) && !shouldShow) continue;
                 var role = J.Str(row, "role");
                 var text = First(row, "text", "content", "message");
                 if ((role is "user" or "assistant") && text.Length > 0) _history.Add(new Message(role, text));
             }
+            if (_voiceMode && _history.LastOrDefault(message => message.Role == "assistant") is { } lastReply)
+                ShowReply(lastReply.Text, true);
             RebuildMessages();
         }
         catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; }
@@ -218,6 +266,7 @@ public sealed class LumaPage : LumarisPage
     private async Task ListenAsync()
     {
         if (_busy) return;
+        FadeReply();
         var wasListenOnly = _listenOnly;
         var continueListenOnly = false;
         _listen.IsEnabled = false; _error.IsOpen = false;
@@ -274,7 +323,13 @@ public sealed class LumaPage : LumarisPage
             var response = await Api.LumaTurnAsync(text);
             var answer = First(response, "text");
             if (answer.Length == 0) answer = "Je n’ai pas réussi à terminer cette demande.";
-            _history.Add(new Message("assistant", answer));
+            var showReply = response["show"] is null || J.Bool(response, "show");
+            if (showReply)
+            {
+                _history.Add(new Message("assistant", answer));
+                if (_voiceMode) ShowReply(answer, true);
+            }
+            else FadeReply();
             _pending = response["pending"] is JsonObject pending
                 ? new PendingAction(J.Str(pending, "id"), J.Str(pending, "summary"), J.Dict(pending["changes"]))
                 : null;
@@ -286,7 +341,9 @@ public sealed class LumaPage : LumarisPage
         catch (Exception ex)
         {
             _error.IsOpen = true; _error.Message = ex.Message;
-            _history.Add(new Message("assistant", "Je n’ai pas pu accéder à cette demande. Réessaie dans un instant."));
+            var message = "Je n’ai pas pu accéder à cette demande. Réessaie dans un instant.";
+            _history.Add(new Message("assistant", message));
+            if (_voiceMode) ShowReply(message, true);
             _status.Text = "Luma est prête";
         }
         finally
@@ -332,7 +389,13 @@ public sealed class LumaPage : LumarisPage
         {
             var result = await Api.LumaConfirmAsync(pending.Id, confirm);
             var response = J.Bool(result, "confirmed") ? "C’est fait, la modification est enregistrée." : "D’accord, je n’ai rien changé.";
-            _history.Add(new Message("assistant", response)); _pending = null;
+            if (result["show"] is null || J.Bool(result, "show"))
+            {
+                _history.Add(new Message("assistant", response));
+                if (_voiceMode) ShowReply(response, true);
+            }
+            else FadeReply();
+            _pending = null;
         }
         catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; }
         finally { _busy = false; _status.Text = "Luma est prête"; UpdateControls(); RebuildMessages(); }
@@ -343,7 +406,7 @@ public sealed class LumaPage : LumarisPage
         if (_busy) return;
         var dialog = new ContentDialog { Title = "Effacer la conversation Luma ?", Content = "Cette opération efface l’historique enregistré pour Luma.", PrimaryButtonText = "Effacer", CloseButtonText = "Annuler", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-        try { await Api.LumaResetAsync(); _history.Clear(); _pending = null; _error.IsOpen = false; RebuildMessages(); }
+        try { await Api.LumaResetAsync(); _history.Clear(); _pending = null; _error.IsOpen = false; FadeReply(); RebuildMessages(); }
         catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; }
     }
 
@@ -352,14 +415,23 @@ public sealed class LumaPage : LumarisPage
         _messages.Children.Clear();
         if (_history.Count == 0)
             _messages.Children.Add(UiKit.EmptyState("Bonjour, je suis Luma", "Pose une question, ou demande-moi de retrouver et modifier une information de Lumaris."));
-        foreach (var message in _history)
+        var visibleHistory = _voiceMode ? _history.Where(message => message.Role != "assistant") : _history;
+        foreach (var message in visibleHistory)
         {
             var isUser = message.Role == "user";
             var card = new Border
             {
                 CornerRadius = new CornerRadius(14), Padding = new Thickness(13, 9, 13, 9), MaxWidth = 680,
                 HorizontalAlignment = isUser ? HorizontalAlignment.Right : HorizontalAlignment.Left,
-                Background = isUser ? UiKit.Accent : new SolidColorBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF)),
+                BorderThickness = new Thickness(1),
+                BorderBrush = isUser ? new SolidColorBrush(Color.FromArgb(0x35, 0xFF, 0xFF, 0xFF)) : new SolidColorBrush(Color.FromArgb(0x36, 0xD4, 0xD7, 0xFF)),
+                Background = isUser ? UiKit.Accent : new AcrylicBrush
+                {
+                    BackgroundSource = AcrylicBackgroundSource.HostBackdrop,
+                    TintColor = Color.FromArgb(255, 24, 28, 58),
+                    TintOpacity = 0.58,
+                    FallbackColor = Color.FromArgb(238, 24, 28, 58),
+                },
                 Child = new TextBlock { Text = message.Text, FontSize = 13, Foreground = isUser ? new SolidColorBrush(Colors.White) : UiKit.PrimaryText, TextWrapping = TextWrapping.Wrap },
             };
             _messages.Children.Add(card);
