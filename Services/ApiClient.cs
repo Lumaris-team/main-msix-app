@@ -375,8 +375,8 @@ public sealed class ApiClient
 
     // MARK: - Luma
 
-    public async Task<JsonObject> LumaTurnAsync(string text) =>
-        J.Dict(await CallAsync("api/luma/turn", body: new JsonObject { ["text"] = text }));
+    public async Task<JsonObject> LumaTurnAsync(string text, string writePolicy = "confirm_written", string initiative = "balanced") =>
+        J.Dict(await CallAsync("api/luma/turn", body: new JsonObject { ["text"] = text, ["write_policy"] = writePolicy, ["initiative"] = initiative }));
 
     public async Task<List<JsonObject>> LumaHistoryAsync() =>
         J.Objects(J.Dict(await CallAsync("api/luma/history", method: "GET"))["messages"]);

@@ -19,7 +19,7 @@ namespace Lumaris.Views;
 public sealed class LumaPage : LumarisPage
 {
     private sealed record Message(string Role, string Text);
-    private sealed record PendingAction(string Id, string Summary, JsonObject Changes);
+    private sealed record PendingAction(string Id, string Summary, JsonObject Changes, string ConfirmationMode);
 
     private readonly StackPanel _messages = new() { Spacing = 9 };
     private readonly TextBox _input = new() { PlaceholderText = "Parler à Luma…", AcceptsReturn = true, MinHeight = 42, MaxHeight = 120, TextWrapping = TextWrapping.Wrap };
@@ -31,6 +31,8 @@ public sealed class LumaPage : LumarisPage
     private readonly Button _listen = new() { Content = "Parler", MinWidth = 82 };
     private readonly Button _lock = new() { Content = "Écoute seule : non" };
     private readonly Button _mute = new() { Content = "Voix : active" };
+    private readonly Button _writePolicy = new() { Content = "Écriture" };
+    private readonly Button _initiativeButton = new() { Content = "Initiative" };
     private readonly ProgressRing _busyRing = new() { Width = 18, Height = 18, IsActive = true, Visibility = Visibility.Collapsed };
     private readonly Canvas _galaxy = new() { Width = 320, Height = 220, HorizontalAlignment = HorizontalAlignment.Center };
     private readonly List<Ellipse> _particles = new();
@@ -43,6 +45,8 @@ public sealed class LumaPage : LumarisPage
     private bool _listenOnly;
     private bool _muted;
     private string _palette = "aurora";
+    private string _writePolicyValue = "confirm_written";
+    private string _initiative = "balanced";
     private bool _busy;
     private bool _isActive;
     private PendingAction? _pending;
@@ -63,6 +67,8 @@ public sealed class LumaPage : LumarisPage
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var heading = new StackPanel { Spacing = 2 };
         heading.Children.Add(new TextBlock { Text = "Luma", FontSize = 26, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.PrimaryText });
         heading.Children.Add(_status);
@@ -78,6 +84,27 @@ public sealed class LumaPage : LumarisPage
             catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; }
         };
         Grid.SetColumn(_mute, 2); head.Children.Add(_mute);
+        var policyMenu = new MenuFlyout();
+        foreach (var (value, label) in new[] {
+            ("read_only", "Lecture seule"),
+            ("confirm_written", "Demander dans l’interface"),
+            ("confirm_voice", "Demander oralement"),
+            ("direct", "Enregistrer directement après contrôle")
+        }) {
+            var policyValue = value;
+            var item = new MenuFlyoutItem { Text = label };
+            item.Click += async (_, _) => { _writePolicyValue = policyValue; _writePolicy.Content = label; try { await Api.SaveWorkspacePrefAsync("luma.write.policy", JsonValue.Create(policyValue)!); } catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; } };
+            policyMenu.Items.Add(item);
+        }
+        var initiativeMenu = new MenuFlyout();
+        foreach (var (value, label) in new[] { ("guided", "Initiative guidée"), ("balanced", "Initiative équilibrée"), ("autonomous", "Initiative étendue") }) {
+            var initiativeValue = value;
+            var item = new MenuFlyoutItem { Text = label };
+            item.Click += async (_, _) => { _initiative = initiativeValue; _initiativeButton.Content = label; try { await Api.SaveWorkspacePrefAsync("luma.initiative", JsonValue.Create(initiativeValue)!); } catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; } };
+            initiativeMenu.Items.Add(item);
+        }
+        _writePolicy.Flyout = policyMenu;
+        Grid.SetColumn(_writePolicy, 3); head.Children.Add(_writePolicy);
         var paletteButton = new Button { Content = "Couleurs" };
         var paletteMenu = new MenuFlyout();
         foreach (var (key, label) in new[] { ("aurora", "Aurore"), ("solar", "Solaire"), ("ocean", "Océan"), ("nebula", "Nébuleuse"), ("graphite", "Graphite") })
@@ -87,8 +114,10 @@ public sealed class LumaPage : LumarisPage
             item.Click += async (_, _) => await SetPaletteAsync(paletteKey);
             paletteMenu.Items.Add(item);
         }
+        _initiativeButton.Flyout = initiativeMenu;
+        Grid.SetColumn(_initiativeButton, 4); head.Children.Add(_initiativeButton);
         paletteButton.Flyout = paletteMenu;
-        Grid.SetColumn(paletteButton, 3); head.Children.Add(paletteButton);
+        Grid.SetColumn(paletteButton, 5); head.Children.Add(paletteButton);
         root.Children.Add(head);
 
         var body = new Grid { RowSpacing = 4 };
@@ -245,6 +274,8 @@ public sealed class LumaPage : LumarisPage
                 if (preferences["luma.appearance"] is JsonObject paletteEntry && paletteEntry["value"] is JsonValue paletteValue && paletteValue.TryGetValue<string>(out var savedPalette) && savedPalette is "aurora" or "solar" or "ocean" or "nebula" or "graphite")
                     _palette = savedPalette;
                 if (preferences["luma.voice.muted"] is JsonObject muteEntry && muteEntry["value"] is JsonValue muteValue && muteValue.TryGetValue<bool>(out var savedMute)) _muted = savedMute;
+                if (preferences["luma.write.policy"] is JsonObject policyEntry && policyEntry["value"] is JsonValue policyValue && policyValue.TryGetValue<string>(out var savedPolicy) && savedPolicy is "read_only" or "confirm_written" or "confirm_voice" or "direct") { _writePolicyValue = savedPolicy; _writePolicy.Content = savedPolicy switch { "read_only" => "Lecture seule", "confirm_voice" => "Confirmation orale", "direct" => "Écriture directe", _ => "Écriture" }; }
+                if (preferences["luma.initiative"] is JsonObject initiativeEntry && initiativeEntry["value"] is JsonValue initiativeValue && initiativeValue.TryGetValue<string>(out var savedInitiative) && savedInitiative is "guided" or "balanced" or "autonomous") { _initiative = savedInitiative; _initiativeButton.Content = savedInitiative switch { "guided" => "Initiative : guidée", "autonomous" => "Initiative : étendue", _ => "Initiative : équilibrée" }; }
             }
             catch { }
             UpdateControls(); UpdateGalaxy();
@@ -292,6 +323,13 @@ public sealed class LumaPage : LumarisPage
                 RebuildMessages();
                 continueListenOnly = _listenOnly;
             }
+            else if (_pending?.ConfirmationMode == "confirm_voice")
+            {
+                var normalized = text.ToLowerInvariant();
+                if (normalized.StartsWith("oui") || normalized.StartsWith("ok") || normalized.StartsWith("confirme") || normalized.StartsWith("enregistre")) await ConfirmAsync(true);
+                else if (normalized.StartsWith("non") || normalized.StartsWith("annule") || normalized.StartsWith("stop")) await ConfirmAsync(false);
+                else { _status.Text = "Dis oui pour enregistrer, ou non pour annuler."; continueListenOnly = true; }
+            }
             else await SendAsync(text, fromVoice: true);
         }
         catch (Exception ex) { _error.IsOpen = true; _error.Message = ex.Message; _status.Text = "L’écoute est arrêtée"; }
@@ -316,13 +354,19 @@ public sealed class LumaPage : LumarisPage
         if (!fromVoice) _input.Text = "";
         _busy = true; _error.IsOpen = false; _status.Text = "Luma réfléchit…";
         var resumeVoice = false;
+        var autoConfirm = false;
         _history.Add(new Message("user", text));
         UpdateControls(); RebuildMessages();
         try
         {
-            var response = await Api.LumaTurnAsync(text);
+            var response = await Api.LumaTurnAsync(text, _writePolicyValue, _initiative);
             var answer = First(response, "text");
             if (answer.Length == 0) answer = "Je n’ai pas réussi à terminer cette demande.";
+            foreach (var eventNode in J.AsArray(response["events"]))
+            {
+                var speech = First(eventNode, "text");
+                if (speech.Length > 0) { _status.Text = speech; if (fromVoice && _voiceMode && !_muted) await SpeakAsync(speech); }
+            }
             var showReply = response["show"] is null || J.Bool(response, "show");
             if (showReply)
             {
@@ -331,11 +375,17 @@ public sealed class LumaPage : LumarisPage
             }
             else FadeReply();
             _pending = response["pending"] is JsonObject pending
-                ? new PendingAction(J.Str(pending, "id"), J.Str(pending, "summary"), J.Dict(pending["changes"]))
+                ? new PendingAction(J.Str(pending, "id"), J.Str(pending, "summary"), J.Dict(pending["changes"]), J.Str(pending, "confirmation_mode"))
                 : null;
             RebuildMessages();
             if (fromVoice && _voiceMode && !_muted) await SpeakAsync(answer);
-            resumeVoice = fromVoice && _voiceMode && _pending == null;
+            autoConfirm = _pending?.ConfirmationMode == "direct";
+            if (fromVoice && _voiceMode && _pending?.ConfirmationMode == "confirm_voice")
+            {
+                if (!_muted) await SpeakAsync("Dis oui pour enregistrer, ou non pour annuler.");
+                resumeVoice = true;
+            }
+            else resumeVoice = fromVoice && _voiceMode && _pending == null;
             _status.Text = _pending == null ? "Luma est prête" : "Une confirmation est requise";
         }
         catch (Exception ex)
@@ -349,7 +399,8 @@ public sealed class LumaPage : LumarisPage
         finally
         {
             _busy = false; UpdateControls(); RebuildMessages();
-            if (resumeVoice && !_listenOnly && _isActive) _ = ListenAsync();
+            if (autoConfirm && _pending != null) _ = ConfirmAsync(true);
+            else if (resumeVoice && !_listenOnly && _isActive) _ = ListenAsync();
         }
     }
 
