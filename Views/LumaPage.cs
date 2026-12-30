@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Microsoft.UI;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -43,6 +44,8 @@ public sealed class LumaPage : LumarisPage
     private readonly InfoBar _error = UiKit.ErrorBar(null);
     private readonly List<Message> _history = new();
     private double _angle;
+    private double _voicePulse;
+    private double _voicePulseTarget;
     private bool _voiceMode = true;
     private bool _listenOnly;
     private bool _muted;
@@ -188,7 +191,13 @@ public sealed class LumaPage : LumarisPage
         Grid.SetRow(composer, 2); root.Children.Add(composer);
 
         CreateGalaxy();
-        _orbitTimer.Tick += (_, _) => { _angle += _busy ? 0.105 : _listenOnly ? 0.055 : 0.022; UpdateGalaxy(); };
+        _orbitTimer.Tick += (_, _) =>
+        {
+            _voicePulse += (_voicePulseTarget - _voicePulse) * 0.16;
+            _voicePulseTarget *= 0.92;
+            _angle += (_busy ? 0.055 : _listenOnly ? 0.014 : 0.009) + _voicePulse * 0.009;
+            UpdateGalaxy();
+        };
         _orbitTimer.Start();
         UpdateControls();
         Loaded += async (_, _) => { _isActive = true; _orbitTimer.Start(); await LoadHistoryAsync(); };
@@ -218,7 +227,7 @@ public sealed class LumaPage : LumarisPage
         {
             var phase = i * Math.PI * 2 / _particles.Count + _angle;
             var twist = Math.Sin(phase * 0.5) * 0.34;
-            var radius = 114 + 7 * Math.Sin(phase * 3);
+            var radius = 114 + 7 * Math.Sin(phase * 3) + _voicePulse * 2.2;
             var x = 160 + Math.Cos(phase) * radius;
             var y = 110 + Math.Sin(phase + twist) * 66;
             Canvas.SetLeft(_particles[i], x - _particles[i].Width / 2);
@@ -380,19 +389,25 @@ public sealed class LumaPage : LumarisPage
         var wasListenOnly = _listenOnly;
         var continueListenOnly = false;
         _listen.IsEnabled = false; _error.IsOpen = false;
-        _status.Text = _listenOnly ? "Écoute seule · je n’enverrai aucune réponse" : "J’écoute · fin automatique après 3 secondes de silence";
+        _status.Text = _listenOnly ? "Écoute seule · je n’enverrai aucune réponse" : "J’écoute · détection de fin de phrase · pause après 20 s";
         try
         {
             using var recognizer = new SpeechRecognizer(new Language("fr-FR"));
-            recognizer.Timeouts.EndSilenceTimeout = TimeSpan.FromSeconds(3);
+            // Windows sends the completed utterance at its native phrase
+            // boundary. Initial silence is a separate hard limit: keep the
+            // microphone open for the full twenty seconds when no one speaks.
+            recognizer.Timeouts.EndSilenceTimeout = TimeSpan.FromSeconds(1.2);
             recognizer.Timeouts.InitialSilenceTimeout = TimeSpan.FromSeconds(20);
+            recognizer.Timeouts.BabbleTimeout = TimeSpan.FromSeconds(20);
             var compiled = await recognizer.CompileConstraintsAsync();
             if (compiled.Status != SpeechRecognitionResultStatus.Success)
                 throw new InvalidOperationException("La reconnaissance française n’est pas disponible. Vérifie la langue de reconnaissance vocale dans Windows.");
+            var dispatcher = DispatcherQueue.GetForCurrentThread();
+            recognizer.HypothesisGenerated += (_, _) => dispatcher?.TryEnqueue(() => _voicePulseTarget = 1);
             var result = await recognizer.RecognizeAsync();
             if (!_isActive) return;
             var text = result.Status == SpeechRecognitionResultStatus.Success ? result.Text.Trim() : "";
-            if (text.Length == 0) { _status.Text = "Je n’ai pas entendu de phrase complète."; continueListenOnly = _listenOnly; return; }
+            if (text.Length == 0) { _status.Text = "Micro en pause · 20 s sans parole"; return; }
             // A phrase captured while locked never becomes an AI request,
             // even if the user unlocks before recognition returns.
             if (wasListenOnly || _listenOnly)

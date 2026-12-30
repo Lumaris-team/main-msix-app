@@ -26,7 +26,7 @@ Les vues ÉcoleDirecte lisent le miroir fourni par le worker principal. Le clien
 
 `AiPage`, `LumaPage`, `ToolsPage` et `GraphPage` appellent leurs routes via `ApiClient`. Le grapheur prend en charge les fonctions, les suites explicites et récurrentes et les points saisis. Les calculs de dérivée, d’intégrale et de primitive sont numériques ; les documents de graphique sont enregistrés par matière via `subjects/graphs/*` ou échangés en fichier JSON.
 
-Luma utilise les routes `/api/luma/*`. Ses actions de modification sont présentées comme proposition puis confirmation. La création LumaQuiz passe par `/api/quiz/create` avec la session de l’auteur ; les participants invités utilisent le site public et le code du quiz. L’écran hôte ouvre le worker du compte créateur avec sa clé propre au quiz.
+Luma utilise les routes `/api/luma/*`. Ses actions de modification sont présentées comme proposition puis confirmation. La reconnaissance Windows utilise la fin de phrase du moteur natif et met le micro en pause après 20 secondes sans parole. La création LumaQuiz passe par `/api/quiz/create` avec la session de l’auteur ; les participants invités utilisent le site public et le code du quiz. L’écran hôte ouvre le worker du compte créateur avec sa clé propre au quiz.
 
 `AccountPage` utilise les routes de profil, notifications, historique de connexions et mot de passe déjà exposées par le worker. `SettingsPage` gère les préférences d’affichage, le modèle Gemini du traducteur et les diagnostics/actions serveur authentifiés.
 
