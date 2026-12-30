@@ -8,7 +8,7 @@ using Lumaris.Services;
 namespace Lumaris.Views;
 
 /// Réglages — miroir de SettingsView.swift : personnalisation du fond
-/// (dégradé linéaire/radial ou uni, 3 couleurs, orientation) + typographie,
+/// (dégradé linéaire/radial/diffus ou uni, 3 couleurs, orientation) + typographie,
 /// aperçu live via ThemeService, sauvegarde /api/settings/customization.
 public sealed class SettingsPage : LumarisPage
 {
@@ -35,12 +35,12 @@ public sealed class SettingsPage : LumarisPage
     private string? _translationSettingsError;
     private bool _translationSettingsIsSuccess;
     private string _bgType = "gradient";
-    private string _gradStyle = "linear";
+    private string _gradStyle = "diffuse";
     private string _orientation = "135deg";
-    private Color _c1 = Color.FromArgb(255, 0x0B, 0x3F, 0x91);
-    private Color _c2 = Color.FromArgb(255, 0x1C, 0x8C, 0xFF);
-    private Color _c3 = Color.FromArgb(255, 0x8B, 0x5C, 0xF6);
-    private Color _solid = Color.FromArgb(255, 0x08, 0x0F, 0x1A);
+    private Color _c1 = Color.FromArgb(255, 0x04, 0x07, 0x0F);
+    private Color _c2 = Color.FromArgb(255, 0x0B, 0x25, 0x40);
+    private Color _c3 = Color.FromArgb(255, 0x1B, 0x4E, 0x8C);
+    private Color _solid = Color.FromArgb(255, 0x04, 0x07, 0x0F);
     private string _fontWeight = "500";
     private double _fontSize = 16;
 
@@ -179,9 +179,9 @@ public sealed class SettingsPage : LumarisPage
 
         if (_bgType == "gradient")
         {
-            // Style linéaire / radial
+            // Style linéaire, radial ou diffus
             var styleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            foreach (var (key, label) in new[] { ("linear", "Linéaire"), ("radial", "Radial") })
+            foreach (var (key, label) in new[] { ("linear", "Linéaire"), ("radial", "Radial"), ("diffuse", "Diffus") })
             {
                 var k = key;
                 var btn = new Button
@@ -214,9 +214,9 @@ public sealed class SettingsPage : LumarisPage
                 bg.Children.Add(new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, Content = orientRow });
             }
 
-            bg.Children.Add(ColorRow("Couleur 1 (accent)", _c1, c => { _c1 = c; Preview(); }));
-            bg.Children.Add(ColorRow("Couleur 3 (milieu)", _c3, c => { _c3 = c; Preview(); }));
-            bg.Children.Add(ColorRow("Couleur 2 (fin)", _c2, c => { _c2 = c; Preview(); }));
+            bg.Children.Add(ColorRow(_gradStyle == "diffuse" ? "Fond · 1" : (_gradStyle == "radial" ? "Centre · 1" : "Départ · 1"), _c1, c => { _c1 = c; Preview(); }));
+            bg.Children.Add(ColorRow(_gradStyle == "diffuse" ? "Halo · 2" : (_gradStyle == "radial" ? "Transition · 2" : "Étape · 2"), _c2, c => { _c2 = c; Preview(); }));
+            bg.Children.Add(ColorRow(_gradStyle == "diffuse" ? "Halo · 3" : (_gradStyle == "radial" ? "Bord · 3" : "Fin · 3"), _c3, c => { _c3 = c; Preview(); }));
         }
         else
         {
@@ -848,21 +848,16 @@ public sealed class SettingsPage : LumarisPage
         {
             var s = await Api.CustomizationAsync();
             if (s.Count == 0) return;
-            if (J.Str(s, "background_type") is { Length: > 0 } bt) _bgType = bt;
-            if (J.Str(s, "background_gradient_style") is { Length: > 0 } gs) _gradStyle = gs;
-            if (J.Str(s, "background_gradient_orientation") is { Length: > 0 } go) _orientation = go;
-            if (J.Hex(J.Str(s, "background_color_1")) is { } c1) _c1 = c1;
-            if (J.Hex(J.Str(s, "background_color_2")) is { } c2) _c2 = c2;
-            if (J.Hex(J.Str(s, "background_color_3")) is { } c3) _c3 = c3;
-            if (J.Hex(J.Str(s, "background_solid_color")) is { } cs) _solid = cs;
-            if (J.Str(s, "background_font_weight") is { Length: > 0 } fw) _fontWeight = fw;
-            var raw = s["background_font_size"];
-            if (raw is JsonValue v)
-            {
-                if (v.TryGetValue<double>(out var d)) _fontSize = d;
-                else if (v.TryGetValue<int>(out var i)) _fontSize = i;
-                else if (v.TryGetValue<string>(out var str) && double.TryParse(str, out var pd)) _fontSize = pd;
-            }
+            if (J.SettingStr(s, "background_type") is { Length: > 0 } bt) _bgType = bt;
+            if (J.SettingStr(s, "gradient_style", "background_gradient_style") is { Length: > 0 } gs) _gradStyle = gs;
+            if (J.SettingStr(s, "gradient_orientation", "background_gradient_orientation") is { Length: > 0 } go) _orientation = go;
+            if (J.Hex(J.SettingStr(s, "color1", "background_color_1")) is { } c1) _c1 = c1;
+            if (J.Hex(J.SettingStr(s, "color2", "background_color_2")) is { } c2) _c2 = c2;
+            if (J.Hex(J.SettingStr(s, "color3", "background_color_3")) is { } c3) _c3 = c3;
+            if (J.Hex(J.SettingStr(s, "solid_color", "background_solid_color")) is { } cs) _solid = cs;
+            if (J.SettingStr(s, "font_weight", "background_font_weight") is { Length: > 0 } fw) _fontWeight = fw;
+            if (double.TryParse(J.SettingStr(s, "font_size", "background_font_size"), out var size) && size is >= 14 and <= 28)
+                _fontSize = size;
         }
         catch { }
     }

@@ -63,13 +63,18 @@ public sealed partial class MainWindow : Window
     /// personnalisation du compte l'exige (comme le web).
     private void ApplyChrome()
     {
-        if (ThemeService.BackgroundOverride is { } brush)
+        ThemeBackground.Children.Clear();
+        if (ThemeService.BackgroundLayers is { Count: > 0 } layers)
         {
+            ThemeBackground.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
+            foreach (var brush in layers)
+                ThemeBackground.Children.Add(new Microsoft.UI.Xaml.Controls.Border { Background = brush });
             SystemBackdrop = null;
-            Nav.Background = brush;
+            Nav.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
         }
         else
         {
+            ThemeBackground.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
             Nav.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
             SystemBackdrop = new MicaBackdrop { Kind = MicaKind.Base };
         }

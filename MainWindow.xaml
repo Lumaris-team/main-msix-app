@@ -4,8 +4,11 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:Microsoft.UI.Xaml.Controls">
 
+    <Grid>
+    <Grid x:Name="ThemeBackground" IsHitTestVisible="False" />
     <NavigationView
         x:Name="Nav"
+        Background="Transparent"
         IsBackButtonVisible="Collapsed"
         IsSettingsVisible="False"
         PaneDisplayMode="Left"
@@ -65,4 +68,5 @@
 
         <Frame x:Name="ContentFrame" />
     </NavigationView>
+    </Grid>
 </Window>

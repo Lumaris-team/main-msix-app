@@ -13,6 +13,26 @@ public static class J
             _ => ""
         };
 
+    /// Reads both current D1 setting entries ({ value, default_light, ... })
+    /// and legacy flat customization keys.
+    public static string SettingStr(JsonObject? settings, params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            if (settings?[key] is JsonObject entry)
+            {
+                var nested = Str(entry, "value");
+                if (nested.Length > 0) return nested;
+            }
+            else if (settings?[key] is JsonValue scalar)
+            {
+                var value = scalar.ToString().Trim('"');
+                if (value.Length > 0) return value;
+            }
+        }
+        return "";
+    }
+
     public static string? OptStr(JsonNode? node, string key)
     {
         var s = Str(node, key);
