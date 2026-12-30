@@ -20,6 +20,7 @@ public sealed class TaskEditorDialog : ContentDialog
     private readonly TextBox _comments = new() { Header = "Commentaires", AcceptsReturn = true, Height = 70, TextWrapping = TextWrapping.Wrap };
     private readonly CheckBox _isDone = new() { Content = "Terminée" };
     private readonly CheckBox _isHomework = new() { Content = "Devoir" };
+    private readonly CheckBox _allowLumaToDoIt = new() { Content = "Luma peut s’en charger" };
     private readonly CheckBox _pushTasks = new() { Content = "Notifications push" };
     private readonly CheckBox _hasDate = new() { Content = "Date d'échéance" };
     private readonly DatePicker _datePicker = new() { Visibility = Visibility.Collapsed };
@@ -27,6 +28,7 @@ public sealed class TaskEditorDialog : ContentDialog
     private readonly StackPanel _recurrenceExtras = new() { Spacing = 8, Visibility = Visibility.Collapsed };
     private readonly List<(DatePicker Start, DatePicker End)> _includedRanges = new();
     private readonly List<(DatePicker Start, DatePicker End)> _excludedRanges = new();
+    private FrameworkElement? _lumaCard;
     private readonly CheckBox _remind = new() { Content = "Rappel actif" };
     private readonly ComboBox _frequency = new() { Header = "Fréquence", Width = 200 };
     private readonly NumberBox _durHours = new() { Header = "Heures", Width = 110, Minimum = 0, Maximum = 99, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
@@ -68,6 +70,7 @@ public sealed class TaskEditorDialog : ContentDialog
         _body.Visibility = FieldVisible("text_body") ? Visibility.Visible : Visibility.Collapsed;
         _comments.Visibility = FieldVisible("comments") ? Visibility.Visible : Visibility.Collapsed;
         _isHomework.Visibility = FieldVisible("is_homework") ? Visibility.Visible : Visibility.Collapsed;
+        _allowLumaToDoIt.Visibility = FieldVisible("allow_luma_to_do_it") && (taskTable is "tasks" or "repeat_tasks") ? Visibility.Visible : Visibility.Collapsed;
         _pushTasks.Visibility = FieldVisible("push_tasks") ? Visibility.Visible : Visibility.Collapsed;
         _hasDate.Visibility = FieldVisible("remind_date") ? Visibility.Visible : Visibility.Collapsed;
         _remind.Visibility = FieldVisible("reminder") ? Visibility.Visible : Visibility.Collapsed;
@@ -121,6 +124,9 @@ public sealed class TaskEditorDialog : ContentDialog
                 {
                     _entityTypeKey = selected;
                     if (!selected.Contains("repeat", StringComparison.Ordinal)) _frequency.SelectedIndex = 0;
+                    var lumaVisible = _store.TaskFieldIsVisible("allow_luma_to_do_it") && (selected is "tasks" or "repeat_tasks");
+                    _allowLumaToDoIt.Visibility = lumaVisible ? Visibility.Visible : Visibility.Collapsed;
+                    if (_lumaCard != null) _lumaCard.Visibility = lumaVisible ? Visibility.Visible : Visibility.Collapsed;
                     ConfigureRecurrenceControls();
                 }
             };
@@ -135,6 +141,7 @@ public sealed class TaskEditorDialog : ContentDialog
             _comments.Text = J.Str(row, "comments");
             _isDone.IsChecked = J.RowDone(row, table);
             _isHomework.IsChecked = J.Bool(row, "is_homework");
+            _allowLumaToDoIt.IsChecked = J.Bool(row, "allow_luma_to_do_it");
             _pushTasks.IsChecked = J.Bool(row, "push_tasks");
             _remind.IsChecked = J.Bool(row, "remind");
             if (J.Date(row, "remind_date") is { } rd) { _hasDate.IsChecked = true; _datePicker.Date = new DateTimeOffset(rd); }
@@ -161,6 +168,21 @@ public sealed class TaskEditorDialog : ContentDialog
         _isDone.Visibility = _table.Contains("repeat") ? Visibility.Collapsed : Visibility.Visible;
         p1.Children.Add(checks1);
         UiKit.SetCardContent(card1, p1); root.Children.Add(card1);
+
+        if (_allowLumaToDoIt.Visibility == Visibility.Visible)
+        {
+            var lumaCard = UiKit.Card(14);
+            var lumaContent = new StackPanel { Spacing = 8 };
+            lumaContent.Children.Add(SectionLabel("Luma"));
+            lumaContent.Children.Add(_allowLumaToDoIt);
+            lumaContent.Children.Add(new TextBlock
+            {
+                Text = "Autorise Luma à réaliser l’action décrite par cette tâche. Cela ne la marque pas comme terminée.",
+                TextWrapping = TextWrapping.Wrap, Opacity = 0.72,
+            });
+            UiKit.SetCardContent(lumaCard, lumaContent); root.Children.Add(lumaCard);
+            _lumaCard = lumaCard;
+        }
 
         var card2 = UiKit.Card(14);
         var p2 = new StackPanel { Spacing = 10 };
@@ -268,6 +290,8 @@ public sealed class TaskEditorDialog : ContentDialog
             // midnight to UTC can silently move a recurring anchor a day back.
             ["remind_date"] = remindDate?.ToString("yyyy-MM-dd'T'00:00:00'Z'", System.Globalization.CultureInfo.InvariantCulture) ?? "",
         };
+        if ((_entityTypeKey is "tasks" or "repeat_tasks") && _store.TaskFieldIsVisible("allow_luma_to_do_it"))
+            fields["allow_luma_to_do_it"] = _allowLumaToDoIt.IsChecked == true ? 1 : 0;
         // Repeat rows track done per occurrence — no is_done column.
         var repeat = EffectiveTable.Contains("repeat", StringComparison.Ordinal);
         if (!repeat) fields["is_done"] = _isDone.IsChecked == true ? 1 : 0;
