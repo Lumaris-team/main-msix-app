@@ -16,7 +16,7 @@ Lumaris rassemble ton travail scolaire et ton organisation quotidienne dans un w
 
 Prépare tes tâches et événements, crée des rappels et des récurrences avec des périodes à inclure ou à exclure. Range tes matières et tes chapitres, ajoute des flashcards puis consulte ton planning et les changements ÉcoleDirecte conservés dans ton espace Lumaris.
 
-Utilise les conversations IA avec le modèle disponible pour ton compte, règle le style des réponses et copie un bloc précis. Luma propose une conversation vocale ou écrite avec reconnaissance vocale Windows, synthèse vocale disponible sur l’appareil et contrôle avant les modifications qu’elle propose.
+Utilise les conversations IA avec le modèle disponible pour ton compte, règle le style des réponses et copie un bloc précis. Luma propose une conversation vocale ou écrite avec reconnaissance vocale Windows et la même voix française féminine centralisée que les autres apps Lumaris. Les actions restent contrôlées avant toute modification.
 
 Le laboratoire de graphiques trace des fonctions, des suites explicites ou récurrentes et des valeurs manuelles. Il estime numériquement la dérivée, la tangente, une primitive, les zéros et les intégrales sur une fenêtre choisie. Les documents se sauvegardent dans une matière ou s’exportent pour plus tard. Le traducteur utilise le modèle Gemini choisi dans les réglages Lumaris et peut conserver les termes techniques.
 

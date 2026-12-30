@@ -13,6 +13,7 @@ public sealed class ParentPage : LumarisPage
 {
     private readonly StackPanel _content = new() { Spacing = 12 };
     private readonly InfoBar _error = UiKit.ErrorBar(null);
+    private readonly ScrollViewer _shell = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private JsonObject? _timetable;
     private List<JsonObject> _marks = new();
     private int _section;
@@ -21,7 +22,6 @@ public sealed class ParentPage : LumarisPage
 
     public ParentPage()
     {
-        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var root = new StackPanel { Padding = new Thickness(24), Spacing = 14 };
         var header = new Grid();
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -35,15 +35,32 @@ public sealed class ParentPage : LumarisPage
         actions.Children.Add(refresh); actions.Children.Add(logout); Grid.SetColumn(actions, 1); header.Children.Add(actions); root.Children.Add(header);
 
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var (label, index) in new[] { ("Accueil", 0), ("Planning", 1), ("Notes", 2) })
+        foreach (var (label, index) in new[] { ("Accueil", 0), ("Planning", 1), ("Notes", 2), ("Luma", 3) })
         {
             var tab = index;
             var button = new Button { Content = label, Padding = new Thickness(16, 8, 16, 8), CornerRadius = new CornerRadius(16) };
-            button.Click += (_, _) => { _section = tab; Render(); };
+            button.Click += (_, _) => SelectSection(tab);
             tabs.Children.Add(button);
         }
-        root.Children.Add(tabs); root.Children.Add(_error); root.Children.Add(_content); scroll.Content = root; Content = scroll;
+        root.Children.Add(tabs); root.Children.Add(_error); root.Children.Add(_content); _shell.Content = root; Content = _shell;
         Loaded += async (_, _) => await LoadAsync();
+    }
+
+    private void SelectSection(int section)
+    {
+        _section = section;
+        if (section == 3)
+        {
+            Content = new LumaPage(parentReadOnly: true, onExit: () =>
+            {
+                _section = 0;
+                Content = _shell;
+                Render();
+            });
+            return;
+        }
+        Content = _shell;
+        Render();
     }
 
     private List<JsonObject> Courses => J.Objects(_timetable?["coursesNext3Months"]);

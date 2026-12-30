@@ -10,7 +10,7 @@ using Windows.Globalization;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Media.SpeechRecognition;
-using Windows.Media.SpeechSynthesis;
+using Windows.Storage.Streams;
 using Lumaris.Services;
 
 namespace Lumaris.Views;
@@ -55,15 +55,19 @@ public sealed class LumaPage : LumarisPage
     private string? _conversationId;
     private string _conversationName = "Luma";
     private readonly List<JsonObject> _conversationsList = new();
+    private readonly bool _parentReadOnly;
+    private readonly Action? _onExit;
     private bool _busy;
     private bool _isActive;
     private PendingAction? _pending;
-    private SpeechSynthesizer? _synthesizer;
     private MediaPlayer? _player;
     private TaskCompletionSource<bool>? _speechCompleted;
 
-    public LumaPage()
+    public LumaPage(bool parentReadOnly = false, Action? onExit = null)
     {
+        _parentReadOnly = parentReadOnly;
+        _onExit = onExit;
+        if (_parentReadOnly) _writePolicyValue = "read_only";
         var root = new Grid { Margin = new Thickness(16, 8, 16, 14), RowSpacing = 8 };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -81,8 +85,24 @@ public sealed class LumaPage : LumarisPage
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var heading = new StackPanel { Spacing = 2 };
         heading.Children.Add(new TextBlock { Text = "Luma", FontSize = 26, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = UiKit.PrimaryText });
+        if (_parentReadOnly) heading.Children.Add(new TextBlock { Text = "Lecture seule · Sans historique", FontSize = 12, Foreground = UiKit.SecondaryText });
         heading.Children.Add(_status);
         head.Children.Add(heading);
+        if (_parentReadOnly)
+        {
+            var back = new Button { Content = "← Retour" };
+            back.Click += (_, _) => _onExit?.Invoke();
+            Grid.SetColumn(back, 1); head.Children.Add(back);
+            _mute.Click += (_, _) =>
+            {
+                _muted = !_muted;
+                if (_muted) StopSpeech();
+                UpdateControls();
+            };
+            Grid.SetColumn(_mute, 2); head.Children.Add(_mute);
+        }
+        else
+        {
         _lock.Click += (_, _) => { _listenOnly = !_listenOnly; UpdateControls(); };
         Grid.SetColumn(_lock, 1); head.Children.Add(_lock);
         _mute.Click += async (_, _) =>
@@ -132,6 +152,7 @@ public sealed class LumaPage : LumarisPage
         Grid.SetColumn(_conversations, 6); head.Children.Add(_conversations);
         _lastMessage.Click += async (_, _) => await ShowLastMessageAsync();
         Grid.SetColumn(_lastMessage, 7); head.Children.Add(_lastMessage);
+        }
         root.Children.Add(head);
 
         var body = new Grid { RowSpacing = 4 };
@@ -148,8 +169,8 @@ public sealed class LumaPage : LumarisPage
             FallbackColor = Color.FromArgb(238, 24, 28, 58),
         };
         hero.Children.Add(_replyBubble);
-        hero.Children.Add(new TextBlock { Text = "Une conversation, tout Lumaris", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = UiKit.PrimaryText, HorizontalAlignment = HorizontalAlignment.Center });
-        hero.Children.Add(new TextBlock { Text = "Luma consulte les données utiles et te demande confirmation avant toute modification.", FontSize = 12, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 500 });
+        hero.Children.Add(new TextBlock { Text = _parentReadOnly ? "Luma · consultation privée" : "Une conversation, tout Lumaris", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = UiKit.PrimaryText, HorizontalAlignment = HorizontalAlignment.Center });
+        hero.Children.Add(new TextBlock { Text = _parentReadOnly ? "Cette discussion reste en mémoire pendant l’ouverture de la page, puis disparaît." : "Luma consulte les données utiles et te demande confirmation avant toute modification.", FontSize = 12, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 500 });
         var heroCard = UiKit.Card(8, 18); UiKit.SetCardContent(heroCard, hero);
         body.Children.Add(heroCard);
 
@@ -183,10 +204,13 @@ public sealed class LumaPage : LumarisPage
         composer.Children.Add(inputRow);
         var toolsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         toolsRow.Children.Add(_busyRing);
-        toolsRow.Children.Add(new TextBlock { Text = "Les réponses vocales utilisent une voix française féminine installée sur Windows lorsque disponible.", FontSize = 11, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
-        var reset = new Button { Content = "Effacer la conversation", FontSize = 11, HorizontalAlignment = HorizontalAlignment.Right };
-        reset.Click += async (_, _) => await ResetAsync();
-        toolsRow.Children.Add(reset);
+        toolsRow.Children.Add(new TextBlock { Text = "Voix française féminine identique sur les plateformes Lumaris.", FontSize = 11, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
+        if (!_parentReadOnly)
+        {
+            var reset = new Button { Content = "Effacer la conversation", FontSize = 11, HorizontalAlignment = HorizontalAlignment.Right };
+            reset.Click += async (_, _) => await ResetAsync();
+            toolsRow.Children.Add(reset);
+        }
         composer.Children.Add(toolsRow);
         Grid.SetRow(composer, 2); root.Children.Add(composer);
 
@@ -285,6 +309,15 @@ public sealed class LumaPage : LumarisPage
 
     private async Task LoadHistoryAsync()
     {
+        if (_parentReadOnly)
+        {
+            _history.Clear();
+            _conversationId = null;
+            _conversationName = "Luma";
+            _writePolicyValue = "read_only";
+            UpdateControls(); UpdateGalaxy(); RebuildMessages();
+            return;
+        }
         try
         {
             var conversations = await Api.LumaConversationsAsync();
@@ -453,9 +486,10 @@ public sealed class LumaPage : LumarisPage
         UpdateControls(); RebuildMessages();
         try
         {
-            var response = await Api.LumaTurnAsync(text, _writePolicyValue, _initiative, _conversationId, _conversationName);
-            if (response["conversation_id"] is JsonValue idValue && idValue.TryGetValue<string>(out var activeId)) _conversationId = activeId;
-            if (response["conversation_name"] is JsonValue nameValue && nameValue.TryGetValue<string>(out var activeName)) _conversationName = activeName;
+            var response = await Api.LumaTurnAsync(text, _parentReadOnly ? "read_only" : _writePolicyValue, _initiative,
+                _parentReadOnly ? null : _conversationId, _parentReadOnly ? null : _conversationName);
+            if (!_parentReadOnly && response["conversation_id"] is JsonValue idValue && idValue.TryGetValue<string>(out var activeId)) _conversationId = activeId;
+            if (!_parentReadOnly && response["conversation_name"] is JsonValue nameValue && nameValue.TryGetValue<string>(out var activeName)) _conversationName = activeName;
             var answer = First(response, "text");
             if (answer.Length == 0) answer = "Je n’ai pas réussi à terminer cette demande.";
             foreach (var eventNode in J.AsArray(response["events"]))
@@ -470,7 +504,7 @@ public sealed class LumaPage : LumarisPage
                 if (_voiceMode) ShowReply(answer, true);
             }
             else FadeReply();
-            _pending = response["pending"] is JsonObject pending
+            _pending = !_parentReadOnly && response["pending"] is JsonObject pending
                 ? new PendingAction(J.Str(pending, "id"), J.Str(pending, "summary"), J.Dict(pending["changes"]), J.Str(pending, "confirmation_mode"))
                 : null;
             RebuildMessages();
@@ -505,17 +539,21 @@ public sealed class LumaPage : LumarisPage
         try
         {
             _status.Text = "Luma parle…";
-            _synthesizer ??= new SpeechSynthesizer();
-            var voice = SpeechSynthesizer.AllVoices.FirstOrDefault(v => v.Language.StartsWith("fr", StringComparison.OrdinalIgnoreCase) && v.Gender == VoiceGender.Female)
-                ?? SpeechSynthesizer.AllVoices.FirstOrDefault(v => v.Language.StartsWith("fr", StringComparison.OrdinalIgnoreCase));
-            if (voice != null) _synthesizer.Voice = voice;
-            using var stream = await _synthesizer.SynthesizeTextToStreamAsync(text);
+            var audio = await Api.LumaSpeakAsync(text);
+            using var stream = new InMemoryRandomAccessStream();
+            using (var writer = new DataWriter(stream))
+            {
+                writer.WriteBytes(audio);
+                await writer.StoreAsync();
+                await writer.FlushAsync();
+            }
+            stream.Seek(0);
             _player?.Dispose(); _player = new MediaPlayer { AudioCategory = MediaPlayerAudioCategory.Speech };
             var completed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _speechCompleted = completed;
             _player.MediaEnded += (_, _) => completed.TrySetResult(true);
             _player.MediaFailed += (_, _) => completed.TrySetResult(false);
-            _player.Source = MediaSource.CreateFromStream(stream, stream.ContentType);
+            _player.Source = MediaSource.CreateFromStream(stream, "audio/mpeg");
             _player.Play();
             await completed.Task.WaitAsync(TimeSpan.FromSeconds(90));
         }
@@ -615,7 +653,6 @@ public sealed class LumaPage : LumarisPage
         _speechCompleted?.TrySetResult(false);
         _speechCompleted = null;
         try { _player?.Pause(); _player?.Dispose(); _player = null; } catch { }
-        try { _synthesizer?.Dispose(); _synthesizer = null; } catch { }
     }
 
     private static string First(JsonNode? node, params string[] keys)
