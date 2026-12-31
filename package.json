@@ -13,7 +13,6 @@
     "test": "echo \"Tests not configured yet\" && exit 0"
   },
   "devDependencies": {
-    "wrangler": "^4.166.0"
-  },
-  "dependencies": {}
+    "wrangler": "^4.177.0"
+  }
 }
