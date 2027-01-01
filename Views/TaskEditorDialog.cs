@@ -41,6 +41,7 @@ public sealed class TaskEditorDialog : ContentDialog
     private readonly ComboBox _flag = new() { Header = "Drapeau", Width = 240 };
     private readonly ComboBox _label = new() { Header = "Étiquette", Width = 240 };
     private readonly ComboBox _action = new() { Header = "Action liée", Width = 240 };
+    private readonly ComboBox _learnMethod = new() { Header = "Méthode d’apprentissage", Width = 360 };
     private readonly InfoBar _error = new() { Severity = InfoBarSeverity.Error, IsOpen = false, IsClosable = true };
     private string _entityTypeKey = "tasks";
 
@@ -49,14 +50,6 @@ public sealed class TaskEditorDialog : ContentDialog
         ("", "Aucune"), ("daily", "Quotidien"), ("weekly", "Hebdomadaire"),
         ("monthly", "Mensuel"), ("yearly", "Annuel"), ("custom", "Personnalisé"),
     };
-    private static readonly (string Key, string Label)[] Actions =
-    {
-        ("", "—"), ("import", "Importer une leçon"), ("course", "Générer le cours"),
-        ("flashcards", "Flashcards"), ("activities", "Activités / tests"),
-        ("review", "Révision"), ("examplan", "Planifier le contrôle"),
-        ("ask", "Poser une question IA"), ("edit", "Modifier le cours"), ("eval", "Évaluation"),
-    };
-
     public TaskEditorDialog(Store store, string table, JsonObject? row)
     {
         _store = store; _table = table; _row = row;
@@ -84,6 +77,7 @@ public sealed class TaskEditorDialog : ContentDialog
         _flag.Visibility = FieldVisible("flags_id") ? Visibility.Visible : Visibility.Collapsed;
         _label.Visibility = FieldVisible("labels_id") ? Visibility.Visible : Visibility.Collapsed;
         _action.Visibility = FieldVisible("linked_action") ? Visibility.Visible : Visibility.Collapsed;
+        _learnMethod.Visibility = FieldVisible("learn_method") ? Visibility.Visible : Visibility.Collapsed;
 
         Title = isNew ? "Nouvelle tâche" : "Modifier";
         PrimaryButtonText = "Enregistrer";
@@ -101,14 +95,18 @@ public sealed class TaskEditorDialog : ContentDialog
         }
         void FillStrCombo(ComboBox cb, (string Key, string Label)[] options, string current)
         {
-            foreach (var (key, label) in options)
+            var available = options.ToList();
+            if (!available.Any(o => o.Key == current)) available.Add((current, current));
+            foreach (var (key, label) in available)
                 cb.Items.Add(new ComboBoxItem { Content = label, Tag = key });
             for (var i = 0; i < cb.Items.Count; i++)
                 if (cb.Items[i] is ComboBoxItem { Tag: string k } && k == current) { cb.SelectedIndex = i; break; }
         }
 
         FillStrCombo(_frequency, Freqs, row != null ? J.Str(row, "frequency") : "");
-        FillStrCombo(_action, Actions, row != null ? J.Str(row, "linked_action") : "");
+        FillStrCombo(_action, Store.LinkedActionOptions, row != null ? J.Str(row, "linked_action") : "");
+        FillStrCombo(_learnMethod, new[] { ("", "Aucune méthode") }.Concat(Store.LearnMethodOptions).ToArray(),
+            row != null ? J.Str(row, "learn_method") : "");
 
         if (isNew)
         {
@@ -199,7 +197,7 @@ public sealed class TaskEditorDialog : ContentDialog
         p3.Children.Add(SectionLabel("Organisation"));
         p3.Children.Add(_subject); p3.Children.Add(_chapter); p3.Children.Add(_method);
         p3.Children.Add(_priority); p3.Children.Add(_attention); p3.Children.Add(_flag);
-        p3.Children.Add(_label); p3.Children.Add(_action);
+        p3.Children.Add(_label); p3.Children.Add(_action); p3.Children.Add(_learnMethod);
         UiKit.SetCardContent(card3, p3); root.Children.Add(card3);
 
         var card4 = UiKit.Card(14);
@@ -284,6 +282,7 @@ public sealed class TaskEditorDialog : ContentDialog
             ["flags_id"] = SelectedId(_flag),
             ["labels_id"] = SelectedId(_label),
             ["linked_action"] = SelectedStr(_action),
+            ["learn_method"] = SelectedStr(_learnMethod),
             ["frequency"] = SelectedStr(_frequency),
             ["duration"] = (int)(_durHours.Value ?? 0) * 60 + (int)(_durMinutes.Value ?? 0),
             // Keep the calendar day chosen in Windows. Converting local

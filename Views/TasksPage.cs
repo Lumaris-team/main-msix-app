@@ -530,7 +530,23 @@ public sealed class TasksPage : LumarisPage
             });
         if (Store.TaskFieldIsVisible("subject_id") && J.Int(row, "subject_id") > 0) Field("Matière", Store.SubjectName(J.Int(row, "subject_id")));
         if (Store.TaskFieldIsVisible("chapter_id") && J.Int(row, "chapter_id") > 0) Field("Chapitre", Store.ChapterName(J.Int(row, "chapter_id")));
-        if (Store.TaskFieldIsVisible("linked_action") && J.Str(row, "linked_action").Length > 0) Field("Action", J.Str(row, "linked_action"));
+        if (Store.TaskFieldIsVisible("methods_id") && J.Int(row, "methods_id") > 0)
+        {
+            var option = Store.MethodOptions().FirstOrDefault(o => o.Id == J.Int(row, "methods_id"));
+            if (option is not null) Field("Méthode", option.Name);
+        }
+        if (Store.TaskFieldIsVisible("learn_method") && J.Str(row, "learn_method").Length > 0)
+        {
+            var key = J.Str(row, "learn_method");
+            Field("Méthode d’apprentissage", Lumaris.Services.Store.LearnMethodOptions
+                .FirstOrDefault(o => o.Key == key).Label ?? key);
+        }
+        if (Store.TaskFieldIsVisible("linked_action") && J.Str(row, "linked_action").Length > 0)
+        {
+            var action = J.Str(row, "linked_action");
+            Field("Action", Lumaris.Services.Store.LinkedActionOptions
+                .FirstOrDefault(o => o.Key == action).Label ?? action);
+        }
         if (Store.TaskFieldIsVisible("text_body") && J.Str(row, "text_body").Length > 0) Field("Détails", J.Str(row, "text_body"));
         if (Store.TaskFieldIsVisible("comments") && J.Str(row, "comments").Length > 0) Field("Commentaires", J.Str(row, "comments"));
 
