@@ -10,7 +10,7 @@ using Windows.Globalization;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Media.SpeechRecognition;
-using Windows.Storage.Streams;
+using Windows.Media.SpeechSynthesis;
 using Lumaris.Services;
 
 namespace Lumaris.Views;
@@ -62,6 +62,7 @@ public sealed class LumaPage : LumarisPage
     private PendingAction? _pending;
     private MediaPlayer? _player;
     private TaskCompletionSource<bool>? _speechCompleted;
+    private CancellationTokenSource? _speechCancellation;
 
     public LumaPage(bool parentReadOnly = false, Action? onExit = null)
     {
@@ -204,7 +205,7 @@ public sealed class LumaPage : LumarisPage
         composer.Children.Add(inputRow);
         var toolsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         toolsRow.Children.Add(_busyRing);
-        toolsRow.Children.Add(new TextBlock { Text = "Voix française féminine identique sur les plateformes Lumaris.", FontSize = 11, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
+        toolsRow.Children.Add(new TextBlock { Text = "Voix française de Windows · lecture locale sur cet appareil.", FontSize = 11, Foreground = UiKit.SecondaryText, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
         if (!_parentReadOnly)
         {
             var reset = new Button { Content = "Effacer la conversation", FontSize = 11, HorizontalAlignment = HorizontalAlignment.Right };
@@ -536,33 +537,67 @@ public sealed class LumaPage : LumarisPage
 
     private async Task SpeakAsync(string text)
     {
+        StopSpeech();
+        using var cancellation = new CancellationTokenSource();
+        _speechCancellation = cancellation;
+        TaskCompletionSource<bool>? completed = null;
+        MediaPlayer? player = null;
         try
         {
             _status.Text = "Luma parle…";
-            var audio = await Api.LumaSpeakAsync(text);
-            using var stream = new InMemoryRandomAccessStream();
-            using (var writer = new DataWriter(stream))
+            using var synthesizer = new SpeechSynthesizer { Voice = SelectFrenchVoice() };
+            var synthesis = synthesizer.SynthesizeTextToStreamAsync(text);
+            SpeechSynthesisStream stream;
+            using (cancellation.Token.Register(() => synthesis.Cancel()))
+                stream = await synthesis;
+            using (stream)
             {
-                writer.WriteBytes(audio);
-                await writer.StoreAsync();
-                await writer.FlushAsync();
+                cancellation.Token.ThrowIfCancellationRequested();
+
+                player = new MediaPlayer { AudioCategory = MediaPlayerAudioCategory.Speech };
+                _player = player;
+                completed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _speechCompleted = completed;
+                player.MediaEnded += (_, _) => completed.TrySetResult(true);
+                player.MediaFailed += (_, _) => completed.TrySetResult(false);
+                player.Source = MediaSource.CreateFromStream(stream, stream.ContentType);
+                player.Play();
+                await completed.Task.WaitAsync(TimeSpan.FromSeconds(90), cancellation.Token);
             }
-            stream.Seek(0);
-            _player?.Dispose(); _player = new MediaPlayer { AudioCategory = MediaPlayerAudioCategory.Speech };
-            var completed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _speechCompleted = completed;
-            _player.MediaEnded += (_, _) => completed.TrySetResult(true);
-            _player.MediaFailed += (_, _) => completed.TrySetResult(false);
-            _player.Source = MediaSource.CreateFromStream(stream, "audio/mpeg");
-            _player.Play();
-            await completed.Task.WaitAsync(TimeSpan.FromSeconds(90));
         }
+        catch (OperationCanceledException) { }
         catch (Exception ex) { _error.IsOpen = true; _error.Message = "Lecture vocale indisponible : " + ex.Message; }
         finally
         {
-            _speechCompleted = null;
-            _status.Text = "Luma est prête";
+            if (ReferenceEquals(_speechCancellation, cancellation))
+            {
+                _speechCancellation = null;
+                if (ReferenceEquals(_speechCompleted, completed)) _speechCompleted = null;
+                if (player != null && ReferenceEquals(_player, player)) { player.Dispose(); _player = null; }
+                _status.Text = "Luma est prête";
+            }
         }
+    }
+
+    private static VoiceInformation SelectFrenchVoice()
+    {
+        var voice = SpeechSynthesizer.AllVoices
+            .Where(candidate => candidate.Language.StartsWith("fr", StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(IsNaturalVoice)
+            .ThenBy(candidate => candidate.Language.Equals("fr-FR", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ThenBy(candidate => candidate.Gender == VoiceGender.Female ? 0 : 1)
+            .ThenBy(candidate => candidate.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault();
+
+        return voice ?? throw new InvalidOperationException("Aucune voix française Windows n’est installée. Ajoute une voix française dans les paramètres de langue de Windows.");
+    }
+
+    private static bool IsNaturalVoice(VoiceInformation voice)
+    {
+        var description = $"{voice.DisplayName} {voice.Description}";
+        return description.Contains("natural", StringComparison.OrdinalIgnoreCase)
+            || description.Contains("neural", StringComparison.OrdinalIgnoreCase)
+            || description.Contains("premium", StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task ConfirmAsync(bool confirm)
@@ -650,9 +685,12 @@ public sealed class LumaPage : LumarisPage
 
     private void StopSpeech()
     {
+        try { _speechCancellation?.Cancel(); } catch { }
+        _speechCancellation = null;
         _speechCompleted?.TrySetResult(false);
         _speechCompleted = null;
         try { _player?.Pause(); _player?.Dispose(); _player = null; } catch { }
+        if (!_busy && _isActive) _status.Text = "Luma est prête";
     }
 
     private static string First(JsonNode? node, params string[] keys)

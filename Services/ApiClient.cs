@@ -383,18 +383,6 @@ public sealed class ApiClient
         return J.Dict(await CallAsync("api/luma/turn", body: body));
     }
 
-    public async Task<byte[]> LumaSpeakAsync(string text)
-    {
-        var response = J.Dict(await CallAsync("api/luma/speak", body: new JsonObject { ["text"] = text }));
-        var encoded = J.Str(response, "audio");
-        var comma = encoded.IndexOf(',');
-        if (encoded.StartsWith("data:", StringComparison.OrdinalIgnoreCase) && comma >= 0)
-            encoded = encoded[(comma + 1)..];
-        if (encoded.Length == 0) throw new InvalidOperationException("La voix de Luma est indisponible.");
-        try { return Convert.FromBase64String(encoded); }
-        catch (FormatException) { throw new InvalidOperationException("Le fichier vocal de Luma est illisible."); }
-    }
-
     public async Task<List<JsonObject>> LumaHistoryAsync() =>
         J.Objects(J.Dict(await CallAsync("api/luma/history", method: "GET"))["messages"]);
 

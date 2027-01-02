@@ -13,7 +13,7 @@
 - [ ] Produire le MSIX ou MSIX bundle signé pour Partner Center avec les dépendances nécessaires.
 - [ ] Installer le paquet sur une machine Windows propre qui n’a pas les SDK de développement.
 - [ ] Vérifier lancement, connexion, renouvellement de session, déconnexion, liens `lumaris://` et Jump List.
-- [ ] Vérifier Internet, les permissions microphone, la reconnaissance vocale Windows et la lecture MP3 de la voix Luma centralisée (Hélène).
+- [ ] Vérifier Internet, les permissions microphone, la reconnaissance vocale Windows et la synthèse locale avec une voix française Windows installée.
 - [ ] Lancer Windows App Certification Kit sur le paquet exact et traiter les résultats avant l’envoi.
 
 ## Parcours fonctionnels
